@@ -1,5 +1,5 @@
 import { create } from 'zustand'
-import type { RouteResponse, ChatMessage } from './types'
+import type { RouteResponse, ChatMessage, ParsedRouteRequest } from './types'
 import { MOCK_ROUTE, MOCK_DELAY_MS } from './mock-data'
 
 interface AppState {
@@ -11,6 +11,7 @@ interface AppState {
   homeLng: number | null
   defaultPace: number
   preferredUnits: 'miles' | 'km'
+  lastParsed: ParsedRouteRequest | null
 
   generateRoute: (prompt: string) => Promise<void>
   clearRoute: () => void
@@ -21,7 +22,7 @@ function makeId(): string {
   return Math.random().toString(36).slice(2, 10)
 }
 
-export const useAppStore = create<AppState>((set) => ({
+export const useAppStore = create<AppState>((set, get) => ({
   currentRoute: null,
   isGenerating: false,
   routeHistory: [],
@@ -30,6 +31,7 @@ export const useAppStore = create<AppState>((set) => ({
   homeLng: null,
   defaultPace: 9,
   preferredUnits: 'miles',
+  lastParsed: null,
 
   generateRoute: async (prompt: string) => {
     const userMsg: ChatMessage = {
@@ -51,14 +53,45 @@ export const useAppStore = create<AppState>((set) => ({
       isGenerating: true,
     }))
 
-    await new Promise((r) => setTimeout(r, MOCK_DELAY_MS))
+    // Build conversation history from prior messages (excluding typing indicators)
+    const history = get().messages
+      .filter((m) => !m.isTyping)
+      .map((m) => ({ role: m.role as 'user' | 'assistant', content: m.content }))
 
+    const { homeLat, homeLng } = get()
+    const user_location =
+      homeLat !== null && homeLng !== null ? { lat: homeLat, lng: homeLng } : undefined
+
+    let interpretation: string | null = null
+
+    try {
+      const res = await fetch('/api/parse-prompt', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ prompt, conversation_history: history, user_location }),
+      })
+
+      if (res.ok) {
+        const data = await res.json()
+        interpretation = data.interpretation ?? null
+        set({ lastParsed: data.parsed ?? null })
+      }
+    } catch {
+      // Fall through to mock route on parse failure
+    }
+
+    // TODO: replace with real route generation once backend is ready
+    await new Promise((r) => setTimeout(r, MOCK_DELAY_MS))
     const route: RouteResponse = { ...MOCK_ROUTE, id: makeId() }
+
+    const assistantContent = interpretation
+      ? `${interpretation}\n\n${route.summary}`
+      : route.summary
 
     const assistantMsg: ChatMessage = {
       id: makeId(),
       role: 'assistant',
-      content: route.summary,
+      content: assistantContent,
       timestamp: new Date(),
       routeId: route.id,
     }

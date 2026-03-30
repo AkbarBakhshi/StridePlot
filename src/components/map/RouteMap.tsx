@@ -2,8 +2,19 @@
 
 import { useEffect, useRef, useState } from 'react'
 import type mapboxgl from 'mapbox-gl'
-import type { RouteResponse } from '@/lib/types'
+import type { RouteResponse, SurfaceType } from '@/lib/types'
 import { SURFACE_COLORS, DEFAULT_CENTER, DEFAULT_ZOOM } from '@/lib/mapbox'
+
+const SURFACE_LABELS: Record<string, string> = {
+  trail: 'Trail',
+  greenway: 'Greenway',
+  sidewalk: 'Sidewalk',
+  residential: 'Residential',
+  residential_quiet: 'Quiet street',
+  primary_road: 'Road',
+  highway: 'Highway',
+  any: 'Mixed',
+}
 
 interface Props {
   route: RouteResponse | null
@@ -16,6 +27,10 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
   const mapRef = useRef<mapboxgl.Map | null>(null)
   const popupRef = useRef<mapboxgl.Popup | null>(null)
   const [isLoaded, setIsLoaded] = useState(false)
+
+  const activeSurfaces: SurfaceType[] = route
+    ? [...new Set(route.segments.map((s) => s.surface_type))]
+    : []
 
   // Initialize map
   useEffect(() => {
@@ -224,6 +239,26 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
         style={{ opacity: isLoaded ? 1 : 0 }}
         aria-label="Route map"
       />
+      {activeSurfaces.length > 0 && (
+        <div className="absolute bottom-8 left-2 z-10 rounded-lg border border-white/20 bg-black/60 px-3 py-2 backdrop-blur-sm">
+          <p className="mb-1.5 text-[0.6rem] font-semibold uppercase tracking-widest text-white/50">
+            Surface
+          </p>
+          <ul className="space-y-1">
+            {activeSurfaces.map((surface) => (
+              <li key={surface} className="flex items-center gap-2">
+                <span
+                  className="h-2.5 w-2.5 shrink-0 rounded-full"
+                  style={{ backgroundColor: SURFACE_COLORS[surface] ?? '#888' }}
+                />
+                <span className="text-xs text-white/90">
+                  {SURFACE_LABELS[surface] ?? surface}
+                </span>
+              </li>
+            ))}
+          </ul>
+        </div>
+      )}
     </div>
   )
 }

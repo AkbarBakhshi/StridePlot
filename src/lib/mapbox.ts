@@ -9,8 +9,10 @@ export type MapStyle = keyof typeof MAP_STYLES
 
 export const SURFACE_COLORS: Record<string, string> = {
   trail: '#22c55e',
+  greenway: '#4ade80',
   sidewalk: '#3b82f6',
   residential: '#14b8a6',
+  residential_quiet: '#06b6d4',
   primary_road: '#f97316',
   highway: '#ef4444',
 }
