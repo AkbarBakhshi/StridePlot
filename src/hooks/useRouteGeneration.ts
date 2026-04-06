@@ -1,9 +1,9 @@
 import { useAppStore } from '@/lib/store'
 
 export function useRouteGeneration() {
-  const generateRoute = useAppStore((s) => s.generateRoute)
-  const isGenerating = useAppStore((s) => s.isGenerating)
+  const submitPrompt = useAppStore((s) => s.submitPrompt)
+  const loadingPhase = useAppStore((s) => s.loadingPhase)
   const currentRoute = useAppStore((s) => s.currentRoute)
 
-  return { generateRoute, isGenerating, currentRoute }
+  return { submitPrompt, loadingPhase, currentRoute }
 }

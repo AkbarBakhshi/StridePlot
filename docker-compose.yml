@@ -1,0 +1,21 @@
+services:
+  valhalla:
+    image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
+    container_name: runroute-valhalla
+    ports:
+      - "8002:8002"
+    volumes:
+      - ./valhalla/custom_files:/custom_files
+    environment:
+      # Tile building
+      - tile_urls=https://download.geofabrik.de/north-america/us/indiana-latest.osm.pbf
+      - use_tiles_ignore_pbf=True
+      - force_rebuild=False
+      - force_rebuild_elevation=False
+      # Elevation data (needed for elevation profiles)
+      - build_elevation=True
+      - build_admins=True
+      - build_time_zones=True
+      # Server config
+      - server_threads=2
+    restart: unless-stopped

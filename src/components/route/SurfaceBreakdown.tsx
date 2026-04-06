@@ -1,32 +1,30 @@
 import { SURFACE_COLORS } from '@/lib/mapbox'
-import type { RouteSegment } from '@/lib/types'
 
 interface Props {
-  segments: RouteSegment[]
+  breakdown: Record<string, { miles: number; percent: number }>
   totalDistance: number
 }
 
 const SURFACE_LABELS: Record<string, string> = {
   trail: 'Trail',
+  greenway: 'Greenway',
   sidewalk: 'Sidewalk',
   residential: 'Residential',
+  residential_quiet: 'Quiet street',
   primary_road: 'Road',
   highway: 'Highway',
 }
 
-export function SurfaceBreakdown({ segments, totalDistance }: Props) {
-  const grouped = segments.reduce<Record<string, number>>((acc, seg) => {
-    acc[seg.surface_type] = (acc[seg.surface_type] ?? 0) + seg.distance_miles
-    return acc
-  }, {})
-
-  const entries = Object.entries(grouped).sort((a, b) => b[1] - a[1])
+export function SurfaceBreakdown({ breakdown, totalDistance }: Props) {
+  const entries = Object.entries(breakdown)
+    .filter(([, v]) => v.miles > 0)
+    .sort((a, b) => b[1].miles - a[1].miles)
 
   return (
     <div className="space-y-2">
       {/* Stacked bar */}
       <div className="flex h-3 w-full overflow-hidden rounded-full">
-        {entries.map(([surface, miles]) => (
+        {entries.map(([surface, { miles }]) => (
           <div
             key={surface}
             style={{
@@ -38,7 +36,7 @@ export function SurfaceBreakdown({ segments, totalDistance }: Props) {
       </div>
       {/* Legend */}
       <div className="flex flex-wrap gap-x-3 gap-y-1">
-        {entries.map(([surface, miles]) => (
+        {entries.map(([surface, { miles }]) => (
           <div key={surface} className="flex items-center gap-1.5">
             <span
               className="h-2 w-2 rounded-full shrink-0"

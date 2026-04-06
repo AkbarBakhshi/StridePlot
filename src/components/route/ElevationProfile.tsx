@@ -1,11 +1,11 @@
 'use client'
 
 import { useEffect, useRef } from 'react'
-import type { ElevationPoint } from '@/lib/types'
+import type { ElevationProfile } from '@/lib/types'
 import { SURFACE_COLORS } from '@/lib/mapbox'
 
 interface Props {
-  profile: ElevationPoint[]
+  profile?: ElevationProfile
   className?: string
 }
 
@@ -14,7 +14,8 @@ export function ElevationProfile({ profile, className }: Props) {
 
   useEffect(() => {
     const canvas = canvasRef.current
-    if (!canvas || profile.length < 2) return
+    const points = profile?.points
+    if (!canvas || !points || points.length < 2) return
 
     const ctx = canvas.getContext('2d')
     if (!ctx) return
@@ -31,10 +32,10 @@ export function ElevationProfile({ profile, className }: Props) {
     const chartW = W - PAD.left - PAD.right
     const chartH = H - PAD.top - PAD.bottom
 
-    const elevations = profile.map((p) => p.elevation_ft)
+    const elevations = points.map((p) => p.elevation_ft)
     const minElev = Math.min(...elevations) - 20
     const maxElev = Math.max(...elevations) + 20
-    const maxDist = profile[profile.length - 1].distance_miles
+    const maxDist = points[points.length - 1].distance_miles
 
     function toX(d: number) {
       return PAD.left + (d / maxDist) * chartW
@@ -45,9 +46,9 @@ export function ElevationProfile({ profile, className }: Props) {
 
     // Fill under the line
     ctx.beginPath()
-    ctx.moveTo(toX(profile[0].distance_miles), toY(profile[0].elevation_ft))
-    for (let i = 1; i < profile.length; i++) {
-      ctx.lineTo(toX(profile[i].distance_miles), toY(profile[i].elevation_ft))
+    ctx.moveTo(toX(points[0].distance_miles), toY(points[0].elevation_ft))
+    for (let i = 1; i < points.length; i++) {
+      ctx.lineTo(toX(points[i].distance_miles), toY(points[i].elevation_ft))
     }
     ctx.lineTo(toX(maxDist), toY(minElev))
     ctx.lineTo(toX(0), toY(minElev))
@@ -56,13 +57,13 @@ export function ElevationProfile({ profile, className }: Props) {
     ctx.fill()
 
     // Colored line by surface type
-    for (let i = 0; i < profile.length - 1; i++) {
-      const a = profile[i]
-      const b = profile[i + 1]
+    for (let i = 0; i < points.length - 1; i++) {
+      const a = points[i]
+      const b = points[i + 1]
       ctx.beginPath()
       ctx.moveTo(toX(a.distance_miles), toY(a.elevation_ft))
       ctx.lineTo(toX(b.distance_miles), toY(b.elevation_ft))
-      ctx.strokeStyle = SURFACE_COLORS[a.surface_type] ?? '#22c55e'
+      ctx.strokeStyle = (a.surface_type ? SURFACE_COLORS[a.surface_type] : undefined) ?? '#22c55e'
       ctx.lineWidth = 2
       ctx.lineJoin = 'round'
       ctx.stroke()

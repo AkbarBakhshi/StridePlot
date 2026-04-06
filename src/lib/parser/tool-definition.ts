@@ -123,12 +123,17 @@ export const EXTRACT_ROUTE_PARAMS_TOOL: Anthropic.Tool = {
         type: 'string',
         description: 'Any additional context that doesn\'t fit the other fields',
       },
+      is_route_request: {
+        type: 'boolean',
+        description: 'true if the user is asking for a new or modified route. false if the user is asking a question, giving feedback, or having a conversation that does not require generating a route.',
+      },
       interpretation: {
         type: 'string',
-        description: 'A one-sentence plain-English summary of what you understood the runner to want. Written for the runner to see — conversational and friendly.',
+        description: 'When is_route_request is true: a one-sentence plain-English summary of what you understood the runner to want (e.g. "A 6-mile trail loop near downtown"). When is_route_request is false: a helpful, complete answer to the user\'s question or a friendly acknowledgement.',
       },
     },
     required: [
+      'is_route_request',
       'start_location',
       'distance',
       'surface_preferences',

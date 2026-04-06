@@ -3,11 +3,26 @@ import type { GeocodedLocation } from '../types'
 const MAPBOX_TOKEN =
   process.env.MAPBOX_ACCESS_TOKEN || process.env.NEXT_PUBLIC_MAPBOX_TOKEN
 
+const STOPWORD_TOKENS = new Set([
+  'the',
+  'a',
+  'an',
+  'near',
+  'around',
+  'in',
+  'at',
+  'from',
+  'starting',
+  'start',
+])
+
 interface MapboxFeature {
   center: [number, number]
   place_name: string
   relevance: number
   bbox?: [number, number, number, number]
+  text?: string
+  place_type?: string[]
 }
 
 interface MapboxGeocodingResponse {
@@ -30,9 +45,49 @@ export async function geocodeText(
     throw new Error('MAPBOX_ACCESS_TOKEN is not configured')
   }
 
+  const data = await fetchGeocodingResponse(MAPBOX_TOKEN, query, proximity, types)
+  if (!data?.features || data.features.length === 0) {
+    return null
+  }
+
+  const feature = selectBestFeature(query, data.features, proximity)
+  const localityHint = extractDowntownLocality(query)
+
+  // Mapbox often maps "downtown <small town>" to the nearest major city's
+  // downtown. If that happens, fall back to geocoding the town itself.
+  if (localityHint && !normalizeText(feature.place_name).includes(normalizeText(localityHint))) {
+    const fallback = await geocodeText(localityHint, proximity, ['place', 'locality', 'neighborhood'])
+    if (fallback) {
+      return {
+        ...fallback,
+        raw_query: query,
+      }
+    }
+  }
+
+  let confidence: 'high' | 'medium' | 'low' = 'low'
+  if (feature.relevance >= 0.9) confidence = 'high'
+  else if (feature.relevance >= 0.7) confidence = 'medium'
+
+  return {
+    lat: feature.center[1],
+    lng: feature.center[0],
+    display_name: feature.place_name,
+    confidence,
+    raw_query: query,
+    bbox: feature.bbox,
+  }
+}
+
+async function fetchGeocodingResponse(
+  accessToken: string,
+  query: string,
+  proximity?: [number, number],
+  types?: string[]
+): Promise<MapboxGeocodingResponse | null> {
   const params = new URLSearchParams({
-    access_token: MAPBOX_TOKEN,
-    limit: '1',
+    access_token: accessToken,
+    limit: '5',
     language: 'en',
   })
 
@@ -53,26 +108,89 @@ export async function geocodeText(
     return null
   }
 
-  const data: MapboxGeocodingResponse = await response.json()
+  return response.json()
+}
 
-  if (!data.features || data.features.length === 0) {
-    return null
+function selectBestFeature(
+  query: string,
+  features: MapboxFeature[],
+  proximity?: [number, number]
+): MapboxFeature {
+  const normalizedQuery = normalizeText(query)
+  const queryTokens = tokenize(query).filter((token) => !STOPWORD_TOKENS.has(token))
+  const downtownMatch = normalizedQuery.match(/^downtown\s+(.+)$/)
+  const localityHint = downtownMatch?.[1]?.trim()
+
+  let bestFeature = features[0]
+  let bestScore = -Infinity
+
+  for (const feature of features) {
+    const placeName = normalizeText(feature.place_name)
+    let score = feature.relevance * 100
+
+    if (placeName.includes(normalizedQuery)) {
+      score += 50
+    }
+
+    for (const token of queryTokens) {
+      score += placeName.includes(token) ? 12 : -8
+    }
+
+    if (localityHint) {
+      score += placeName.includes(localityHint) ? 80 : -80
+    }
+
+    if (proximity) {
+      const distanceMiles = haversineMiles(
+        proximity[1],
+        proximity[0],
+        feature.center[1],
+        feature.center[0]
+      )
+      if (distanceMiles <= 5) score += 20
+      else if (distanceMiles <= 15) score += 10
+      else if (distanceMiles >= 35) score -= 20
+    }
+
+    if (score > bestScore) {
+      bestScore = score
+      bestFeature = feature
+    }
   }
 
-  const feature = data.features[0]
+  return bestFeature
+}
 
-  let confidence: 'high' | 'medium' | 'low' = 'low'
-  if (feature.relevance >= 0.9) confidence = 'high'
-  else if (feature.relevance >= 0.7) confidence = 'medium'
+function normalizeText(value: string): string {
+  return value.toLowerCase().replace(/[^\w\s,]/g, ' ').replace(/\s+/g, ' ').trim()
+}
 
-  return {
-    lat: feature.center[1],
-    lng: feature.center[0],
-    display_name: feature.place_name,
-    confidence,
-    raw_query: query,
-    bbox: feature.bbox,
-  }
+function tokenize(value: string): string[] {
+  return normalizeText(value)
+    .split(/[\s,]+/)
+    .filter((token) => token.length >= 3)
+}
+
+function extractDowntownLocality(query: string): string | null {
+  const normalized = normalizeText(query)
+  const leadingMatch = normalized.match(/^downtown\s+(.+)$/)
+  if (leadingMatch?.[1]) return leadingMatch[1].trim()
+
+  const trailingMatch = normalized.match(/^(.+?)\s+downtown$/)
+  if (trailingMatch?.[1]) return trailingMatch[1].trim()
+
+  return null
+}
+
+function haversineMiles(lat1: number, lng1: number, lat2: number, lng2: number): number {
+  const toRad = (deg: number) => (deg * Math.PI) / 180
+  const dLat = toRad(lat2 - lat1)
+  const dLng = toRad(lng2 - lng1)
+  const a =
+    Math.sin(dLat / 2) ** 2 +
+    Math.cos(toRad(lat1)) * Math.cos(toRad(lat2)) * Math.sin(dLng / 2) ** 2
+  const c = 2 * Math.atan2(Math.sqrt(a), Math.sqrt(1 - a))
+  return 3958.8 * c
 }
 
 /**

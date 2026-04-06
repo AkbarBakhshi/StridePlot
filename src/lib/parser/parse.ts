@@ -10,7 +10,9 @@ export async function parseRunningPrompt(req: ParsePromptRequest): Promise<Parse
 
   if (req.conversation_history && req.conversation_history.length > 0) {
     for (const turn of req.conversation_history) {
-      messages.push({ role: turn.role, content: turn.content })
+      const text =
+        typeof turn.content === 'string' ? turn.content : turn.content != null ? String(turn.content) : ''
+      messages.push({ role: turn.role, content: text })
     }
   }
 
@@ -23,6 +25,7 @@ export async function parseRunningPrompt(req: ParsePromptRequest): Promise<Parse
   const response = await client.messages.create({
     model: 'claude-haiku-4-5-20251001',
     max_tokens: 1024,
+    temperature: 0,
     system: ROUTE_PARSER_SYSTEM_PROMPT,
     tools: [EXTRACT_ROUTE_PARAMS_TOOL],
     tool_choice: { type: 'tool', name: 'extract_route_params' },
@@ -34,8 +37,8 @@ export async function parseRunningPrompt(req: ParsePromptRequest): Promise<Parse
     throw new Error('Claude did not call extract_route_params')
   }
 
-  const input = toolUse.input as ParsedRouteRequest & { interpretation: string }
-  const { interpretation, ...parsed } = input
+  const input = toolUse.input as ParsedRouteRequest & { interpretation: string; is_route_request?: boolean }
+  const { interpretation, is_route_request, ...parsed } = input
 
-  return { parsed: parsed as ParsedRouteRequest, interpretation }
+  return { parsed: parsed as ParsedRouteRequest, interpretation, is_route_request: is_route_request !== false }
 }

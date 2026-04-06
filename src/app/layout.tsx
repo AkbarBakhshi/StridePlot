@@ -6,7 +6,7 @@ import './globals.css'
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
 
 export const metadata: Metadata = {
-  title: 'RunRoute — Natural-Language Route Generator',
+  title: 'Routaly — Natural-Language Route Generator',
   description: 'Describe your run in plain English. Get a GPS-ready route.',
 }
 

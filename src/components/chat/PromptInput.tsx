@@ -18,8 +18,14 @@ export function PromptInput() {
   const [placeholderIndex, setPlaceholderIndex] = useState(0)
   const [placeholderVisible, setPlaceholderVisible] = useState(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
-  const generateRoute = useAppStore((s) => s.generateRoute)
-  const isGenerating = useAppStore((s) => s.isGenerating)
+  const submitPrompt = useAppStore((s) => s.submitPrompt)
+  const draftPrompt = useAppStore((s) => s.draftPrompt)
+  const promptFocusToken = useAppStore((s) => s.promptFocusToken)
+  const clearDraftPrompt = useAppStore((s) => s.clearDraftPrompt)
+  const loadingPhase = useAppStore((s) => s.loadingPhase)
+
+  const isGenerating = loadingPhase === 'parsing' || loadingPhase === 'generating'
+  const effectiveValue = draftPrompt ?? value
 
   // Auto-focus on desktop only
   useEffect(() => {
@@ -30,7 +36,7 @@ export function PromptInput() {
 
   // Cycle placeholders every 4 seconds
   useEffect(() => {
-    if (value) return
+    if (effectiveValue) return
     const interval = setInterval(() => {
       setPlaceholderVisible(false)
       setTimeout(() => {
@@ -39,14 +45,22 @@ export function PromptInput() {
       }, 300)
     }, 4000)
     return () => clearInterval(interval)
-  }, [value])
+  }, [effectiveValue])
+
+  useEffect(() => {
+    if (promptFocusToken === 0) return
+    inputRef.current?.focus()
+    const length = (draftPrompt ?? value).length
+    inputRef.current?.setSelectionRange(length, length)
+  }, [promptFocusToken, draftPrompt, value])
 
   const handleSubmit = useCallback(() => {
-    const trimmed = value.trim()
+    const trimmed = effectiveValue.trim()
     if (!trimmed || isGenerating) return
+    clearDraftPrompt()
     setValue('')
-    generateRoute(trimmed)
-  }, [value, isGenerating, generateRoute])
+    submitPrompt(trimmed)
+  }, [effectiveValue, isGenerating, clearDraftPrompt, submitPrompt])
 
   const handleKeyDown = (e: React.KeyboardEvent<HTMLTextAreaElement>) => {
     if (e.key === 'Enter' && !e.shiftKey) {
@@ -67,8 +81,11 @@ export function PromptInput() {
       >
         <textarea
           ref={inputRef}
-          value={value}
-          onChange={(e) => setValue(e.target.value)}
+          value={effectiveValue}
+          onChange={(e) => {
+            if (draftPrompt !== null) clearDraftPrompt()
+            setValue(e.target.value)
+          }}
           onKeyDown={handleKeyDown}
           disabled={isGenerating}
           rows={1}
@@ -81,7 +98,7 @@ export function PromptInput() {
             t.style.height = `${Math.min(t.scrollHeight, 128)}px`
           }}
         />
-        {!value && !isGenerating && (
+        {!effectiveValue && !isGenerating && (
           <span
             className={cn(
               'pointer-events-none absolute left-8 top-1/2 -translate-y-1/2 text-sm text-stone-400 transition-opacity duration-300 dark:text-stone-500',
@@ -93,11 +110,11 @@ export function PromptInput() {
         )}
         <button
           onClick={handleSubmit}
-          disabled={!value.trim() && !isGenerating}
+          disabled={!effectiveValue.trim() && !isGenerating}
           aria-label={isGenerating ? 'Stop generation' : 'Generate route'}
           className={cn(
             'flex h-8 w-8 shrink-0 items-center justify-center rounded-xl transition-all duration-200',
-            value.trim() || isGenerating
+            effectiveValue.trim() || isGenerating
               ? 'scale-100 bg-green-600 text-white hover:bg-green-700'
               : 'scale-95 bg-stone-100 text-stone-400 dark:bg-stone-800'
           )}

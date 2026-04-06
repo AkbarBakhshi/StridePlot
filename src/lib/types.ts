@@ -10,7 +10,9 @@ export interface RouteSegment {
 export interface ElevationPoint {
   distance_miles: number
   elevation_ft: number
-  surface_type: SurfaceType
+  lat: number
+  lng: number
+  surface_type?: SurfaceType
 }
 
 export interface RouteResponse {
@@ -33,6 +35,7 @@ export interface ChatMessage {
   timestamp: Date
   routeId?: string
   isTyping?: boolean
+  type?: 'info' | 'warning' | 'error'
 }
 
 // --- Intent parser types ---
@@ -88,6 +91,7 @@ export interface ParsePromptRequest {
 export interface ParsePromptResponse {
   parsed: ParsedRouteRequest
   interpretation: string
+  is_route_request: boolean
 }
 
 // --- Geocoding types ---
@@ -127,4 +131,107 @@ export interface GeocodedRouteParams {
     stay_near: GeocodedPlace[]
   }
   failed_geocodes: FailedGeocode[]
+}
+
+// === Orchestrator Types ===
+
+export interface GenerateRouteRequest {
+  parsed: Record<string, unknown>
+  start: {
+    lat: number
+    lng: number
+  }
+  geocoded_constraints?: {
+    include_places?: Array<{ name: string; location: { lat: number; lng: number } }>
+    avoid_places?: Array<{ name: string; location: { lat: number; lng: number } }>
+    avoid_roads?: Array<{ name: string; bbox: [number, number, number, number] }>
+    stay_near?: Array<{ name: string; location: { lat: number; lng: number } }>
+  }
+  interpretation?: string
+}
+
+export interface ElevationProfile {
+  points: ElevationPoint[]
+  total_gain_ft: number
+  total_loss_ft: number
+  max_elevation_ft: number
+  min_elevation_ft: number
+}
+
+export interface RouteScore {
+  overall: number
+  dimensions: {
+    surface_quality: number
+    safety: number
+    preference_match: number
+    elevation_match: number
+    continuity: number
+  }
+  warnings: string[]
+  failures: string[]
+}
+
+export interface LoopAttemptDebug {
+  attempt: number
+  num_waypoints: number
+  spread_multiplier: number
+  distance_miles: number
+  distance_error_miles: number
+  within_tolerance: boolean
+  backtrack_ratio: number
+  validation_passed: boolean
+  should_retry: boolean
+  failures: string[]
+  warnings: string[]
+}
+
+export interface RouteDebugInfo {
+  selected_attempt?: number
+  loop_attempts?: LoopAttemptDebug[]
+}
+
+export interface GeneratedRoute {
+  id: string
+  distance_miles: number
+  estimated_minutes: number
+  elevation_gain_ft: number
+  elevation_loss_ft: number
+  elevation_profile?: ElevationProfile
+  score?: RouteScore
+  geojson: GeoJSON.FeatureCollection
+  surface_breakdown: Record<string, { miles: number; percent: number }>
+  summary: string
+  waypoints_used: [number, number][]
+  bbox: [number, number, number, number]
+}
+
+export interface GenerateRouteResponse {
+  success: boolean
+  route: GeneratedRoute | null
+  alternatives?: GeneratedRoute[]
+  iterations: number
+  error?: string
+  debug?: RouteDebugInfo
+}
+
+export type LiveRoute = GeneratedRoute
+
+export interface LoopConfig {
+  start_lat: number
+  start_lng: number
+  target_distance_miles: number
+  tolerance_pct: number
+  num_waypoints: number
+  heading_bias?: number
+  /** Multiplier on the initial radius estimate. Values >1 spread waypoints farther
+   *  from the start, forcing Valhalla to find distinct outbound/return paths. */
+  spread_multiplier?: number
+  attract_points?: [number, number][]
+  repel_points?: [number, number][]
+  exclude_locations?: [number, number][]
+  surface_preferences?: Record<string, unknown>
+  elevation_preference?: string
+  lighting_required?: boolean
+  time_of_day?: string | null
+  random?: () => number
 }

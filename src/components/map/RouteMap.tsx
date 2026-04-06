@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import type { MapLayerMouseEvent } from 'mapbox-gl'
 import type mapboxgl from 'mapbox-gl'
-import type { RouteResponse, SurfaceType } from '@/lib/types'
+import type { LiveRoute } from '@/lib/types'
 import { SURFACE_COLORS, DEFAULT_CENTER, DEFAULT_ZOOM } from '@/lib/mapbox'
 
 const SURFACE_LABELS: Record<string, string> = {
@@ -17,7 +18,7 @@ const SURFACE_LABELS: Record<string, string> = {
 }
 
 interface Props {
-  route: RouteResponse | null
+  route: LiveRoute | null
   mapStyle: string
   onMapReady?: (map: mapboxgl.Map) => void
 }
@@ -26,10 +27,18 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<mapboxgl.Map | null>(null)
   const popupRef = useRef<mapboxgl.Popup | null>(null)
+  const appliedStyleRef = useRef<string | null>(null)
+  const segmentListenersRef = useRef<
+    Array<{ layerId: string; onEnter: (e: MapLayerMouseEvent) => void; onLeave: () => void }>
+  >([])
   const [isLoaded, setIsLoaded] = useState(false)
 
-  const activeSurfaces: SurfaceType[] = route
-    ? [...new Set(route.segments.map((s) => s.surface_type))]
+  // Active surfaces from breakdown (percent > 0)
+  const activeSurfaces = route
+    ? Object.entries(route.surface_breakdown ?? {})
+        .filter(([, v]) => v.miles > 0)
+        .sort((a, b) => b[1].miles - a[1].miles)
+        .map(([surface]) => surface)
     : []
 
   // Initialize map
@@ -65,25 +74,10 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
         closeOnClick: false,
       })
 
-      // Try to geolocate
-      if (navigator.geolocation) {
-        navigator.geolocation.getCurrentPosition(
-          (pos) => {
-            if (!route) {
-              map.flyTo({
-                center: [pos.coords.longitude, pos.coords.latitude],
-                zoom: DEFAULT_ZOOM,
-                duration: 600,
-              })
-            }
-          },
-          () => {
-            /* ignore — use default center */
-          }
-        )
-      }
+      appliedStyleRef.current = mapStyle
 
       map.on('load', () => {
+        ensureRouteArrowImage(map)
         setIsLoaded(true)
         onMapReady?.(map)
       })
@@ -104,7 +98,17 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
   // Update style
   useEffect(() => {
     if (!mapRef.current || !isLoaded) return
-    mapRef.current.setStyle(mapStyle)
+
+    const map = mapRef.current
+    if (appliedStyleRef.current === mapStyle) return
+
+    appliedStyleRef.current = mapStyle
+    setIsLoaded(false)
+    map.once('style.load', () => {
+      ensureRouteArrowImage(map)
+      setIsLoaded(true)
+    })
+    map.setStyle(mapStyle)
   }, [mapStyle, isLoaded])
 
   // Render route
@@ -112,44 +116,60 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
     const map = mapRef.current
     if (!map || !isLoaded) return
 
-    // Clear previous route layers/sources
-    const existing = map.getStyle()?.layers ?? []
-    existing.forEach((l) => {
-      if (
-        l.id.startsWith('segment-layer-') ||
-        l.id === 'mile-markers-layer' ||
-        l.id === 'start-dot'
-      ) {
-        if (map.getLayer(l.id)) map.removeLayer(l.id)
-      }
-    })
-    ;['mile-markers-source', 'start-source'].forEach((id) => {
-      if (map.getSource(id)) map.removeSource(id)
-    })
-    // Remove segment sources
-    for (let i = 0; i < 20; i++) {
-      const sid = `segment-source-${i}`
-      if (map.getSource(sid)) {
-        if (map.getLayer(`segment-layer-${i}-casing`)) map.removeLayer(`segment-layer-${i}-casing`)
-        if (map.getLayer(`segment-layer-${i}`)) map.removeLayer(`segment-layer-${i}`)
-        map.removeSource(sid)
-      }
+    for (const { layerId, onEnter, onLeave } of segmentListenersRef.current) {
+      map.off('mouseenter', layerId, onEnter)
+      map.off('mouseleave', layerId, onLeave)
     }
+    segmentListenersRef.current = []
+
+    // Clear all previous route layers then sources.
+    // Scan the live style rather than using a hardcoded count — the number of
+    // segments can exceed any fixed limit when routes have many maneuvers.
+    const style = map.getStyle()
+    const layerIds = (style?.layers ?? []).map((l) => l.id)
+    layerIds.forEach((id) => {
+      if (
+        id.startsWith('segment-layer-') ||
+        id === 'mile-markers-layer' ||
+        id === 'start-dot' ||
+        id === 'route-arrows-layer'
+      ) {
+        if (map.getLayer(id)) map.removeLayer(id)
+      }
+    })
+    const sourceIds = Object.keys(style?.sources ?? {})
+    sourceIds.forEach((id) => {
+      if (
+        id.startsWith('segment-source-') ||
+        id === 'mile-markers-source' ||
+        id === 'start-source' ||
+        id === 'route-arrows-source'
+      ) {
+        if (map.getSource(id)) map.removeSource(id)
+      }
+    })
 
     if (!route) return
 
-    // Add segment layers
-    route.segments.forEach((seg, i) => {
+    const features = route.geojson?.features ?? []
+    if (features.length === 0) return
+
+    // Add each GeoJSON feature as a separate source/layer
+    features.forEach((feature, i) => {
+      if (feature.geometry.type !== 'LineString') return
+
       const sourceId = `segment-source-${i}`
       const layerId = `segment-layer-${i}`
-      const color = SURFACE_COLORS[seg.surface_type] ?? '#22c55e'
+      const surface = (feature.properties?.surface_type as string) ?? 'residential'
+      const name = (feature.properties?.name as string) ?? ''
+      const color = SURFACE_COLORS[surface] ?? '#22c55e'
 
       map.addSource(sourceId, {
         type: 'geojson',
         data: {
           type: 'Feature',
-          geometry: seg.geometry,
-          properties: { name: seg.name, surface: seg.surface_type },
+          geometry: feature.geometry,
+          properties: { name, surface },
         },
       })
 
@@ -170,60 +190,118 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
         paint: { 'line-color': color, 'line-width': 4 },
       })
 
-      // Hover tooltip
-      map.on('mouseenter', layerId, (e) => {
+      // Hover tooltip (handlers registered once per layer; cleared when route changes)
+      const onEnter = (e: MapLayerMouseEvent) => {
         map.getCanvas().style.cursor = 'pointer'
         const props = e.features?.[0]?.properties as
-          | { name: string; surface: string }
+          | { name?: string; surface?: string }
           | undefined
         if (props && popupRef.current) {
+          const surfaceLabel = String(props.surface ?? '')
+            .replace(/_/g, ' ')
           popupRef.current
             .setLngLat(e.lngLat)
             .setHTML(
-              `<strong>${props.name}</strong><br/><small>${props.surface.replace('_', ' ')}</small>`
+              `<strong>${String(props.name ?? '')}</strong><br/><small>${surfaceLabel}</small>`
             )
             .addTo(map)
         }
-      })
-      map.on('mouseleave', layerId, () => {
+      }
+      const onLeave = () => {
         map.getCanvas().style.cursor = ''
         popupRef.current?.remove()
+      }
+      map.on('mouseenter', layerId, onEnter)
+      map.on('mouseleave', layerId, onLeave)
+      segmentListenersRef.current.push({ layerId, onEnter, onLeave })
+    })
+
+    // Directional arrows overlay — combined LineString from all features
+    const allCoords: number[][] = []
+    for (const feature of features) {
+      if (feature.geometry.type === 'LineString') {
+        allCoords.push(...feature.geometry.coordinates)
+      }
+    }
+    if (allCoords.length > 1) {
+      map.addSource('route-arrows-source', {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          geometry: { type: 'LineString', coordinates: allCoords },
+          properties: {},
+        },
       })
-    })
+      if (map.hasImage('route-arrow')) {
+        map.addLayer({
+          id: 'route-arrows-layer',
+          type: 'symbol',
+          source: 'route-arrows-source',
+          layout: {
+            'symbol-placement': 'line',
+            'symbol-spacing': 80,
+            'icon-image': 'route-arrow',
+            'icon-size': 1.4,
+            'icon-rotation-alignment': 'map',
+            'icon-allow-overlap': true,
+            'icon-ignore-placement': true,
+          },
+        })
+      }
+    }
 
-    // Start/end pulsing dot
-    const startCoord = route.geometry.coordinates[0] as [number, number]
-    map.addSource('start-source', {
-      type: 'geojson',
-      data: {
-        type: 'Feature',
-        geometry: { type: 'Point', coordinates: startCoord },
-        properties: {},
-      },
-    })
-    map.addLayer({
-      id: 'start-dot',
-      type: 'circle',
-      source: 'start-source',
-      paint: {
-        'circle-radius': 8,
-        'circle-color': '#22c55e',
-        'circle-stroke-width': 2,
-        'circle-stroke-color': '#ffffff',
-      },
-    })
+    // Start/end pulsing dot — first coord of first feature
+    const firstFeature = features[0]
+    if (firstFeature?.geometry.type === 'LineString') {
+      const startCoord = firstFeature.geometry.coordinates[0] as [number, number]
+      map.addSource('start-source', {
+        type: 'geojson',
+        data: {
+          type: 'Feature',
+          geometry: { type: 'Point', coordinates: startCoord },
+          properties: {},
+        },
+      })
+      map.addLayer({
+        id: 'start-dot',
+        type: 'circle',
+        source: 'start-source',
+        paint: {
+          'circle-radius': 8,
+          'circle-color': '#22c55e',
+          'circle-stroke-width': 2,
+          'circle-stroke-color': '#ffffff',
+        },
+      })
+    }
 
-    // Fit bounds
-    const coords = route.geometry.coordinates as [number, number][]
-    const lngs = coords.map((c) => c[0])
-    const lats = coords.map((c) => c[1])
-    map.fitBounds(
-      [
-        [Math.min(...lngs), Math.min(...lats)],
-        [Math.max(...lngs), Math.max(...lats)],
-      ],
-      { padding: 60, duration: 800 }
-    )
+    // Fit bounds using bbox
+    const bbox = route.bbox
+    if (
+      bbox &&
+      bbox.length >= 4 &&
+      bbox.every((x) => typeof x === 'number' && Number.isFinite(x))
+    ) {
+      try {
+        map.fitBounds(
+          [
+            [bbox[0], bbox[1]],
+            [bbox[2], bbox[3]],
+          ],
+          { padding: 60, duration: 800 }
+        )
+      } catch {
+        // style not ready or invalid bounds — map still shows segments
+      }
+    }
+
+    return () => {
+      for (const { layerId, onEnter, onLeave } of segmentListenersRef.current) {
+        map.off('mouseenter', layerId, onEnter)
+        map.off('mouseleave', layerId, onLeave)
+      }
+      segmentListenersRef.current = []
+    }
   }, [route, isLoaded])
 
   return (
@@ -261,4 +339,29 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
       )}
     </div>
   )
+}
+
+function ensureRouteArrowImage(map: mapboxgl.Map) {
+  if (map.hasImage('route-arrow')) return
+
+  const canvas = document.createElement('canvas')
+  canvas.width = 10
+  canvas.height = 10
+  const ctx = canvas.getContext('2d')
+  if (!ctx) return
+
+  ctx.fillStyle = 'rgba(255, 255, 255, 0.85)'
+  ctx.beginPath()
+  ctx.moveTo(1, 2)
+  ctx.lineTo(9, 5)
+  ctx.lineTo(1, 8)
+  ctx.closePath()
+  ctx.fill()
+
+  const imgData = ctx.getImageData(0, 0, 10, 10)
+  map.addImage('route-arrow', {
+    width: imgData.width,
+    height: imgData.height,
+    data: new Uint8Array(imgData.data.buffer),
+  })
 }

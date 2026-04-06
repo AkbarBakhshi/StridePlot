@@ -1,7 +1,8 @@
 'use client'
 
-import { useState, useRef, useCallback } from 'react'
+import { useState, useRef, useCallback, useSyncExternalStore, useEffect } from 'react'
 import dynamic from 'next/dynamic'
+import { fetchSharedRoute } from '@/lib/api'
 import { useAppStore } from '@/lib/store'
 import { Logo } from '@/components/shared/Logo'
 import { ChatThread } from '@/components/chat/ChatThread'
@@ -24,11 +25,53 @@ const RouteMap = dynamic(
 
 export function AppShell() {
   const currentRoute = useAppStore((s) => s.currentRoute)
+  const routeAlternatives = useAppStore((s) => s.routeAlternatives)
+  const selectRoute = useAppStore((s) => s.selectRoute)
+  const loadSharedRoute = useAppStore((s) => s.loadSharedRoute)
   const defaultPace = useAppStore((s) => s.defaultPace)
+  const messageCount = useAppStore((s) => s.messages.length)
+  const hasMessages = messageCount > 0
   const [mapStyle, setMapStyle] = useState<MapStyle>('outdoors')
   const [sheetSnap, setSheetSnap] = useState<'collapsed' | 'half' | 'full'>('collapsed')
   const mapRef = useRef<mapboxgl.Map | null>(null)
+  const sharedRouteLoadedRef = useRef(false)
   const { theme, setTheme } = useTheme()
+  const mounted = useSyncExternalStore(
+    () => () => {},
+    () => true,
+    () => false
+  )
+
+  const showCenteredPrompt = mounted && !hasMessages && !currentRoute
+
+  useEffect(() => {
+    if (!mounted || sharedRouteLoadedRef.current || typeof window === 'undefined') return
+
+    const routeId = new URLSearchParams(window.location.search).get('route')
+    if (!routeId) return
+
+    sharedRouteLoadedRef.current = true
+
+    fetchSharedRoute(routeId)
+      .then((route) => {
+        loadSharedRoute(route)
+      })
+      .catch((error) => {
+        console.error('[shared-route]', error)
+      })
+  }, [loadSharedRoute, mounted])
+
+  useEffect(() => {
+    if (!mounted || typeof window === 'undefined' || messageCount === 0) return
+
+    const params = new URLSearchParams(window.location.search)
+    if (!params.has('route')) return
+
+    params.delete('route')
+    const nextQuery = params.toString()
+    const nextUrl = nextQuery ? `${window.location.pathname}?${nextQuery}` : window.location.pathname
+    window.history.replaceState(null, '', nextUrl)
+  }, [messageCount, mounted])
 
   const handleMapReady = useCallback((map: mapboxgl.Map) => {
     mapRef.current = map
@@ -36,13 +79,10 @@ export function AppShell() {
 
   const handleRecenter = useCallback(() => {
     if (!mapRef.current || !currentRoute) return
-    const coords = currentRoute.geometry.coordinates as [number, number][]
-    const lngs = coords.map((c) => c[0])
-    const lats = coords.map((c) => c[1])
     mapRef.current.fitBounds(
       [
-        [Math.min(...lngs), Math.min(...lats)],
-        [Math.max(...lngs), Math.max(...lats)],
+        [currentRoute.bbox[0], currentRoute.bbox[1]],
+        [currentRoute.bbox[2], currentRoute.bbox[3]],
       ],
       { padding: 60, duration: 600 }
     )
@@ -74,22 +114,39 @@ export function AppShell() {
             </Button>
           </div>
 
-          {/* Chat thread — scrollable */}
-          <div className="flex flex-1 flex-col overflow-hidden">
-            <ChatThread />
-          </div>
-
-          {/* Route card — appears when route is active */}
-          {currentRoute && (
-            <div className="border-t border-stone-200 px-4 py-3 dark:border-stone-800">
-              <RouteCard route={currentRoute} pace={defaultPace} />
+          {showCenteredPrompt ? (
+            <div className="flex flex-1 items-center justify-center px-4 py-8">
+              <div className="w-full max-w-md">
+                <ChatThread />
+                <PromptInput />
+              </div>
             </div>
-          )}
+          ) : (
+            <>
+              {/* Chat thread — scrollable */}
+              <div className="flex flex-1 flex-col overflow-hidden">
+                <ChatThread />
+              </div>
 
-          {/* Prompt input — pinned to bottom */}
-          <div className="border-t border-stone-200 dark:border-stone-800">
-            <PromptInput />
-          </div>
+              {/* Route card — appears when route is active, scrollable when expanded */}
+              {currentRoute && (
+                <div className="max-h-[55vh] overflow-y-auto border-t border-stone-200 px-4 py-3 dark:border-stone-800">
+                  <RouteCard
+                    route={currentRoute}
+                    alternatives={routeAlternatives}
+                    selectedRouteId={currentRoute.id}
+                    onSelectAlternative={selectRoute}
+                    pace={defaultPace}
+                  />
+                </div>
+              )}
+
+              {/* Prompt input — pinned to bottom once conversation starts */}
+              <div className="border-t border-stone-200 dark:border-stone-800">
+                <PromptInput />
+              </div>
+            </>
+          )}
         </div>
 
         {/* Map */}
@@ -109,7 +166,7 @@ export function AppShell() {
       </div>
 
       {/* Mobile layout */}
-      <div className="flex h-[100dvh] w-screen flex-col overflow-hidden lg:hidden">
+      <div className="flex h-dvh w-screen flex-col overflow-hidden lg:hidden">
         {/* Full-screen map */}
         <div className="absolute inset-0">
           <RouteMap
@@ -167,8 +224,14 @@ export function AppShell() {
             <div className="flex flex-1 flex-col overflow-hidden">
               <div className="flex-1 overflow-y-auto">
                 {currentRoute && (
-                  <div className="px-4 pb-3">
-                    <RouteCard route={currentRoute} pace={defaultPace} />
+                  <div className="px-4 pb-3 overflow-y-auto">
+                    <RouteCard
+                      route={currentRoute}
+                      alternatives={routeAlternatives}
+                      selectedRouteId={currentRoute.id}
+                      onSelectAlternative={selectRoute}
+                      pace={defaultPace}
+                    />
                   </div>
                 )}
                 <ChatThread />

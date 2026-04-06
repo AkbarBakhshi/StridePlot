@@ -44,26 +44,16 @@ export async function geocodeRouteParams(
         confidence: 'high',
         raw_query: 'current',
       }
-    } else {
-      start = {
-        lat: DEFAULT_PROXIMITY[1],
-        lng: DEFAULT_PROXIMITY[0],
-        display_name: 'Default location (Zionsville, IN)',
-        confidence: 'low',
-        raw_query: 'current',
-      }
-      failed.push({
-        raw_text: 'current location',
-        reason: 'No user location provided — using default',
-      })
     }
+    // If no stored home location, leave start as null so the client
+    // can request browser geolocation and ask the user directly.
   } else if (start_location.type === 'address' && start_location.address) {
     start = await geocodeText(start_location.address, proximity, ['address', 'poi', 'place'])
     if (!start) {
       failed.push({ raw_text: start_location.address, reason: 'Address not found' })
     }
   } else if (start_location.type === 'named_place' && start_location.place_name) {
-    start = await geocodeText(start_location.place_name, proximity, ['poi', 'neighborhood', 'place'])
+    start = await geocodeText(start_location.place_name, proximity, ['poi', 'neighborhood', 'place', 'locality'])
     if (!start) {
       failed.push({ raw_text: start_location.place_name, reason: 'Place not found' })
     }
@@ -78,7 +68,7 @@ export async function geocodeRouteParams(
 
   const includePlaces: GeocodedPlace[] = []
   for (const name of constraints.include_places) {
-    const location = await geocodeText(name, routeProximity, ['poi', 'neighborhood', 'place'])
+    const location = await geocodeText(name, routeProximity, ['poi', 'neighborhood', 'place', 'locality'])
     if (location) {
       includePlaces.push({ name, location })
     } else {
@@ -88,7 +78,7 @@ export async function geocodeRouteParams(
 
   const stayNear: GeocodedPlace[] = []
   for (const name of constraints.stay_near) {
-    const location = await geocodeText(name, routeProximity, ['poi', 'neighborhood', 'place'])
+    const location = await geocodeText(name, routeProximity, ['poi', 'neighborhood', 'place', 'locality'])
     if (location) {
       stayNear.push({ name, location })
     } else {
