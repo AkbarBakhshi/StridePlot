@@ -1,12 +1,15 @@
 'use client'
 
 import { useState, type Dispatch, type SetStateAction } from 'react'
-import { Download, Share2, Pencil } from 'lucide-react'
+import { Check, Download, Footprints, Share2, Pencil, ThumbsDown, ThumbsUp } from 'lucide-react'
+import { cn } from '@/lib/utils'
 import { Button } from '@/components/ui/button'
 import type { LiveRoute } from '@/lib/types'
 import { downloadGPX, generateGPX } from '@/lib/gpx'
 import { createSharedRoute } from '@/lib/api'
 import { useAppStore } from '@/lib/store'
+import { useProfileStore } from '@/lib/profile-store'
+import { formatDistance } from '@/lib/units'
 
 interface Props {
   route: LiveRoute
@@ -15,9 +18,16 @@ interface Props {
 
 export function RouteActions({ route, onRefine }: Props) {
   const prefillPrompt = useAppStore((s) => s.prefillPrompt)
+  const markRouteAsRun = useProfileStore((s) => s.markRouteAsRun)
+  const units = useProfileStore((s) => s.units)
+  const alreadyRan = useProfileStore((s) => s.ranRouteIds.includes(route.id))
+  const saved = useProfileStore((s) => s.savedRoutes.some((entry) => entry.route.id === route.id))
+  const saveRoute = useProfileStore((s) => s.saveRoute)
+  const unsaveRoute = useProfileStore((s) => s.unsaveRoute)
+  const startName = useAppStore((s) => s.lastRequest?.start_name ?? null)
   const [shareLabel, setShareLabel] = useState('Share')
   const [gpxLabel, setGpxLabel] = useState('GPX')
-  const [refineLabel, setRefineLabel] = useState('Edit')
+  const [refineLabel, setRefineLabel] = useState('Tidy up')
 
   const setTemporaryLabel = (
     setter: Dispatch<SetStateAction<string>>,
@@ -51,7 +61,7 @@ export function RouteActions({ route, onRefine }: Props) {
     }
 
     const shareText = [
-      `Routaly: ${route.distance_miles.toFixed(1)} miles • ${route.estimated_minutes} min`,
+      `Routaly: ${formatDistance(route.distance_miles, units)} • ${route.estimated_minutes} min`,
       route.summary,
       caveat ? `Caveat: ${caveat}` : null,
       `Open this exact route: ${shareUrl}`,
@@ -74,7 +84,7 @@ export function RouteActions({ route, onRefine }: Props) {
         navigator.canShare({ files: [gpxFile] })
       ) {
         await navigator.share({
-          title: `${route.distance_miles.toFixed(1)} mi Routaly`,
+          title: `${formatDistance(route.distance_miles, units)} Routaly`,
           text: shareText,
           files: [gpxFile],
         })
@@ -88,7 +98,7 @@ export function RouteActions({ route, onRefine }: Props) {
     try {
       if (navigator.share) {
         await navigator.share({
-          title: `${route.distance_miles.toFixed(1)} mi Routaly`,
+          title: `${formatDistance(route.distance_miles, units)} Routaly`,
           text: shareText,
           url: shareUrl,
         })
@@ -123,41 +133,89 @@ export function RouteActions({ route, onRefine }: Props) {
     )} miles, but make it cleaner with less overlap/backtracking and avoid driveway or dead-end spur detours.`
     prefillPrompt(prompt)
     onRefine?.()
-    setTemporaryLabel(setRefineLabel, 'Ready', 'Edit')
+    setTemporaryLabel(setRefineLabel, 'Ready', 'Tidy up')
+  }
+
+  const handleDislike = () => {
+    prefillPrompt('Not this one — ')
+    onRefine?.()
   }
 
   return (
-    <div className="flex gap-2">
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={handleDownload}
-        className="flex-1 gap-1.5 text-xs"
-        aria-label="Download GPX file"
-      >
-        <Download className="h-3.5 w-3.5" />
-        {gpxLabel}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={handleShare}
-        className="flex-1 gap-1.5 text-xs"
-        aria-label="Share route"
-      >
-        <Share2 className="h-3.5 w-3.5" />
-        {shareLabel}
-      </Button>
-      <Button
-        variant="outline"
-        size="sm"
-        onClick={handleRefine}
-        className="flex-1 gap-1.5 text-xs"
-        aria-label="Refine route"
-      >
-        <Pencil className="h-3.5 w-3.5" />
-        {refineLabel}
-      </Button>
+    <div className="space-y-2">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs text-stone-500 dark:text-stone-400">
+          {saved ? 'Saved to your routes' : 'How does this route look?'}
+        </span>
+        <div className="flex gap-1">
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={() => (saved ? unsaveRoute(route.id) : saveRoute(route, startName))}
+            aria-pressed={saved}
+            aria-label={saved ? 'Remove from saved routes' : 'Like and save this route'}
+            title={saved ? 'Remove from saved routes' : 'Save to your routes'}
+            className="h-7 w-7"
+          >
+            <ThumbsUp className={cn('h-3.5 w-3.5', saved && 'fill-green-600 text-green-600')} />
+          </Button>
+          <Button
+            variant="ghost"
+            size="icon"
+            onClick={handleDislike}
+            aria-label="Dislike this route and say why"
+            title="Tell me what's wrong and I'll try another"
+            className="h-7 w-7"
+          >
+            <ThumbsDown className="h-3.5 w-3.5" />
+          </Button>
+        </div>
+      </div>
+      <div className="flex gap-2">
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleDownload}
+          className="flex-1 gap-1.5 text-xs"
+          aria-label="Download GPX file"
+        >
+          <Download className="h-3.5 w-3.5" />
+          {gpxLabel}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleShare}
+          className="flex-1 gap-1.5 text-xs"
+          aria-label="Share route"
+        >
+          <Share2 className="h-3.5 w-3.5" />
+          {shareLabel}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={handleRefine}
+          className="flex-1 gap-1.5 text-xs"
+          aria-label="Ask for a cleaner version of this route"
+          title="Fills in a request for the same run with less overlap and fewer spurs — edit it before sending"
+        >
+          <Pencil className="h-3.5 w-3.5" />
+          {refineLabel}
+        </Button>
+        <Button
+          variant="outline"
+          size="sm"
+          onClick={() => markRouteAsRun(route)}
+          disabled={alreadyRan}
+          className="flex-1 gap-1.5 text-xs"
+          aria-label="Add this route to your run history"
+          title="Add to your run history, so 'somewhere new' steers away from it"
+        >
+          {alreadyRan ? <Check className="h-3.5 w-3.5" /> : <Footprints className="h-3.5 w-3.5" />}
+          {alreadyRan ? 'Logged' : 'Ran it'}
+        </Button>
+      </div>
     </div>
   )
 }

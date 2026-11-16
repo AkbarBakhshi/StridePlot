@@ -19,13 +19,22 @@ export function PromptInput() {
   const [placeholderVisible, setPlaceholderVisible] = useState(true)
   const inputRef = useRef<HTMLTextAreaElement>(null)
   const submitPrompt = useAppStore((s) => s.submitPrompt)
+  const cancelRequest = useAppStore((s) => s.cancelRequest)
   const draftPrompt = useAppStore((s) => s.draftPrompt)
   const promptFocusToken = useAppStore((s) => s.promptFocusToken)
   const clearDraftPrompt = useAppStore((s) => s.clearDraftPrompt)
   const loadingPhase = useAppStore((s) => s.loadingPhase)
+  const conversationId = useAppStore((s) => s.conversationId)
 
   const isGenerating = loadingPhase === 'parsing' || loadingPhase === 'generating'
   const effectiveValue = draftPrompt ?? value
+
+  // The box is local state. Reset it while rendering when the chat changes, instead of in an effect.
+  const [valueConversationId, setValueConversationId] = useState(conversationId)
+  if (conversationId !== valueConversationId) {
+    setValueConversationId(conversationId)
+    setValue('')
+  }
 
   // Auto-focus on desktop only
   useEffect(() => {
@@ -109,7 +118,8 @@ export function PromptInput() {
           </span>
         )}
         <button
-          onClick={handleSubmit}
+          type="button"
+          onClick={isGenerating ? cancelRequest : handleSubmit}
           disabled={!effectiveValue.trim() && !isGenerating}
           aria-label={isGenerating ? 'Stop generation' : 'Generate route'}
           className={cn(

@@ -1,24 +1,38 @@
-import { SURFACE_COLORS } from '@/lib/mapbox'
+'use client'
+
+import { useTheme } from 'next-themes'
+import { surfaceColors, SURFACE_LABELS } from '@/lib/mapbox'
 
 interface Props {
   breakdown: Record<string, { miles: number; percent: number }>
   totalDistance: number
+  /** Thin bar only, no legend. */
+  compact?: boolean
 }
 
-const SURFACE_LABELS: Record<string, string> = {
-  trail: 'Trail',
-  greenway: 'Greenway',
-  sidewalk: 'Sidewalk',
-  residential: 'Residential',
-  residential_quiet: 'Quiet street',
-  primary_road: 'Road',
-  highway: 'Highway',
-}
-
-export function SurfaceBreakdown({ breakdown, totalDistance }: Props) {
+export function SurfaceBreakdown({ breakdown, totalDistance, compact = false }: Props) {
+  const { resolvedTheme } = useTheme()
+  const colors = surfaceColors(resolvedTheme === 'dark')
   const entries = Object.entries(breakdown)
     .filter(([, v]) => v.miles > 0)
     .sort((a, b) => b[1].miles - a[1].miles)
+
+  if (compact) {
+    return (
+      <div className="flex h-1.5 w-full overflow-hidden rounded-full bg-stone-100 dark:bg-stone-800">
+        {entries.map(([surface, { miles }]) => (
+          <div
+            key={surface}
+            title={`${SURFACE_LABELS[surface] ?? surface} ${Math.round((miles / totalDistance) * 100)}%`}
+            style={{
+              width: `${(miles / totalDistance) * 100}%`,
+              backgroundColor: colors[surface] ?? '#9ca3af',
+            }}
+          />
+        ))}
+      </div>
+    )
+  }
 
   return (
     <div className="space-y-2">
@@ -29,7 +43,7 @@ export function SurfaceBreakdown({ breakdown, totalDistance }: Props) {
             key={surface}
             style={{
               width: `${(miles / totalDistance) * 100}%`,
-              backgroundColor: SURFACE_COLORS[surface] ?? '#9ca3af',
+              backgroundColor: colors[surface] ?? '#9ca3af',
             }}
           />
         ))}
@@ -40,7 +54,7 @@ export function SurfaceBreakdown({ breakdown, totalDistance }: Props) {
           <div key={surface} className="flex items-center gap-1.5">
             <span
               className="h-2 w-2 rounded-full shrink-0"
-              style={{ backgroundColor: SURFACE_COLORS[surface] ?? '#9ca3af' }}
+              style={{ backgroundColor: colors[surface] ?? '#9ca3af' }}
             />
             <span className="text-xs text-stone-500 dark:text-stone-400">
               {SURFACE_LABELS[surface] ?? surface}{' '}

@@ -1,20 +1,22 @@
 'use client'
 
-import { useState, useRef, useCallback, useSyncExternalStore, useEffect } from 'react'
+import { useState, useRef, useCallback, useEffect } from 'react'
 import dynamic from 'next/dynamic'
 import { fetchSharedRoute } from '@/lib/api'
-import { useAppStore } from '@/lib/store'
+import { enableChatHistory, useAppStore } from '@/lib/store'
+import { useChatHistoryStore } from '@/lib/chat-history-store'
+import { useProfileStore } from '@/lib/profile-store'
+import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { Logo } from '@/components/shared/Logo'
 import { ChatThread } from '@/components/chat/ChatThread'
 import { PromptInput } from '@/components/chat/PromptInput'
+import { AppliedPreferences } from '@/components/route/AppliedPreferences'
 import { RouteCard } from '@/components/route/RouteCard'
+import { HeaderActions } from '@/components/layout/HeaderActions'
 import { MapControls } from '@/components/map/MapControls'
-import type { MapStyle } from '@/lib/mapbox'
-import { MAP_STYLES } from '@/lib/mapbox'
-import { Moon, Sun } from 'lucide-react'
+import { mapStyleUrl } from '@/lib/mapbox'
 import { useTheme } from 'next-themes'
-import { Button } from '@/components/ui/button'
-import type mapboxgl from 'mapbox-gl'
+import type { Map as MapLibreMap } from 'maplibre-gl'
 import { cn } from '@/lib/utils'
 
 // Dynamically import the map to avoid SSR issues
@@ -23,26 +25,62 @@ const RouteMap = dynamic(
   { ssr: false }
 )
 
-export function AppShell() {
+type SheetSnap = 'collapsed' | 'half' | 'full'
+
+/** Collapsed, the sheet is as tall as its handle and prompt box, so neither is cut off. */
+const SHEET_HEIGHTS: Record<Exclude<SheetSnap, 'collapsed'>, string> = { half: '50dvh', full: '85dvh' }
+const MAP_PADDING = 60
+/** Room the collapsed sheet takes at the bottom of the map. */
+const COLLAPSED_SHEET_PX = 120
+
+export function AppShell({ coverage }: { coverage?: string }) {
   const currentRoute = useAppStore((s) => s.currentRoute)
   const routeAlternatives = useAppStore((s) => s.routeAlternatives)
   const selectRoute = useAppStore((s) => s.selectRoute)
   const loadSharedRoute = useAppStore((s) => s.loadSharedRoute)
-  const defaultPace = useAppStore((s) => s.defaultPace)
+  const loadingPhase = useAppStore((s) => s.loadingPhase)
+  const avoidedSections = useAppStore((s) => s.avoidedSections)
+  const avoidSection = useAppStore((s) => s.avoidSection)
+  const pinnedStart = useAppStore((s) => s.pinnedStart)
+  const setPinnedStart = useAppStore((s) => s.setPinnedStart)
+  const hoverPoint = useAppStore((s) => s.hoverPoint)
+  const loadingPipelineDetail = useAppStore((s) => s.loadingPipelineDetail)
+  const isUpdatingRoute = loadingPhase === 'parsing' || loadingPhase === 'generating'
   const messageCount = useAppStore((s) => s.messages.length)
   const hasMessages = messageCount > 0
-  const [mapStyle, setMapStyle] = useState<MapStyle>('outdoors')
-  const [sheetSnap, setSheetSnap] = useState<'collapsed' | 'half' | 'full'>('collapsed')
-  const mapRef = useRef<mapboxgl.Map | null>(null)
+  const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed')
+  const mapRef = useRef<MapLibreMap | null>(null)
   const sharedRouteLoadedRef = useRef(false)
-  const { theme, setTheme } = useTheme()
-  const mounted = useSyncExternalStore(
-    () => () => {},
-    () => true,
-    () => false
-  )
+  const { resolvedTheme } = useTheme()
+  // Null until the viewport is known; only one layout (and one map) is ever mounted.
+  const isDesktop = useIsDesktop()
+  const mounted = isDesktop !== null
+  const isDark = mounted && resolvedTheme === 'dark'
+  const mapStyleSource = mapStyleUrl(isDark)
 
   const showCenteredPrompt = mounted && !hasMessages && !currentRoute
+
+  useEffect(() => {
+    void (async () => {
+      await Promise.all([
+        useAppStore.persist.rehydrate(),
+        useProfileStore.persist.rehydrate(),
+        useChatHistoryStore.persist.rehydrate(),
+      ])
+      enableChatHistory()
+    })()
+  }, [])
+
+  // On a phone the reply, its caveats and any error live in the sheet: open it when a
+  // request starts or finishes, so sending from the collapsed sheet doesn't hide them.
+  useEffect(
+    () =>
+      useAppStore.subscribe((state, previous) => {
+        if (state.loadingPhase === previous.loadingPhase || state.loadingPhase === 'idle') return
+        setSheetSnap((snap) => (snap === 'collapsed' ? 'half' : snap))
+      }),
+    []
+  )
 
   useEffect(() => {
     if (!mounted || sharedRouteLoadedRef.current || typeof window === 'undefined') return
@@ -73,9 +111,23 @@ export function AppShell() {
     window.history.replaceState(null, '', nextUrl)
   }, [messageCount, mounted])
 
-  const handleMapReady = useCallback((map: mapboxgl.Map) => {
+  const handleMapReady = useCallback((map: MapLibreMap) => {
     mapRef.current = map
+    // Named places are looked for around what the runner is looking at.
+    const rememberCenter = () => {
+      const { lat, lng } = map.getCenter()
+      useAppStore.getState().setMapCenter({ lat, lng })
+    }
+    rememberCenter()
+    map.on('moveend', rememberCenter)
   }, [])
+
+  // The mobile sheet covers the bottom of the map; keep routes clear of it when framing them.
+  const sheetInset = isDesktop
+    ? 0
+    : sheetSnap === 'collapsed' || typeof window === 'undefined'
+      ? COLLAPSED_SHEET_PX
+      : Math.round(window.innerHeight * 0.5)
 
   const handleRecenter = useCallback(() => {
     if (!mapRef.current || !currentRoute) return
@@ -84,65 +136,85 @@ export function AppShell() {
         [currentRoute.bbox[0], currentRoute.bbox[1]],
         [currentRoute.bbox[2], currentRoute.bbox[3]],
       ],
-      { padding: 60, duration: 600 }
+      {
+        padding: { top: MAP_PADDING, left: MAP_PADDING, right: MAP_PADDING, bottom: MAP_PADDING + sheetInset },
+        duration: 600,
+      }
     )
-  }, [currentRoute])
+  }, [currentRoute, sheetInset])
 
-  const sheetHeights: Record<typeof sheetSnap, string> = {
-    collapsed: '72px',
-    half: '50dvh',
-    full: '85dvh',
+  if (isDesktop === null) {
+    return <div className="h-dvh w-screen bg-stone-50 dark:bg-stone-900" />
   }
 
-  return (
+  const map = (
     <>
-      {/* Desktop layout */}
-      <div className="hidden h-screen w-screen overflow-hidden lg:flex">
+      <RouteMap
+        route={currentRoute}
+        mapStyle={mapStyleSource}
+        onMapReady={handleMapReady}
+        avoidedSections={avoidedSections}
+        onAvoidSection={currentRoute ? avoidSection : undefined}
+        bottomInset={sheetInset}
+        alternatives={routeAlternatives}
+        onSelectAlternative={selectRoute}
+        pinnedStart={pinnedStart}
+        onPickStart={setPinnedStart}
+        hoverPoint={hoverPoint}
+      />
+      <MapControls onRecenter={handleRecenter} hasRoute={!!currentRoute} />
+    </>
+  )
+
+  const routeCard = currentRoute && (
+    <RouteCard
+      route={currentRoute}
+      alternatives={routeAlternatives}
+      selectedRouteId={currentRoute.id}
+      onSelectAlternative={selectRoute}
+      isUpdating={isUpdatingRoute}
+      updatingDetail={loadingPipelineDetail}
+    />
+  )
+
+  if (isDesktop) {
+    return (
+      <div className="flex h-screen w-screen overflow-hidden">
         {/* Sidebar */}
-        <div className="flex w-[40%] min-w-[360px] max-w-[520px] flex-col border-r border-stone-200 bg-stone-50 dark:border-stone-800 dark:bg-stone-900">
+        <div className="flex w-[40%] min-w-96 max-w-160 flex-col border-r border-stone-200 bg-stone-50 dark:border-stone-800 dark:bg-stone-900">
           {/* Header */}
-          <div className="flex items-center justify-between border-b border-stone-200 px-5 py-4 dark:border-stone-800">
-            <Logo />
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              aria-label="Toggle dark mode"
-              className="h-8 w-8"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </Button>
+          <div className="relative z-30 flex min-w-0 items-center gap-2 border-b border-stone-200 px-4 py-4 dark:border-stone-800">
+            <div className="min-w-0 flex-1">
+              <Logo />
+            </div>
+            <HeaderActions />
           </div>
 
           {showCenteredPrompt ? (
             <div className="flex flex-1 items-center justify-center px-4 py-8">
               <div className="w-full max-w-md">
-                <ChatThread />
+                <ChatThread coverage={coverage} />
                 <PromptInput />
+                <AppliedPreferences />
               </div>
             </div>
           ) : (
             <>
               {/* Chat thread — scrollable */}
               <div className="flex flex-1 flex-col overflow-hidden">
-                <ChatThread />
+                <ChatThread coverage={coverage} />
               </div>
 
               {/* Route card — appears when route is active, scrollable when expanded */}
-              {currentRoute && (
+              {routeCard && (
                 <div className="max-h-[55vh] overflow-y-auto border-t border-stone-200 px-4 py-3 dark:border-stone-800">
-                  <RouteCard
-                    route={currentRoute}
-                    alternatives={routeAlternatives}
-                    selectedRouteId={currentRoute.id}
-                    onSelectAlternative={selectRoute}
-                    pace={defaultPace}
-                  />
+                  {routeCard}
                 </div>
               )}
 
               {/* Prompt input — pinned to bottom once conversation starts */}
               <div className="border-t border-stone-200 dark:border-stone-800">
+                <AppliedPreferences />
                 <PromptInput />
               </div>
             </>
@@ -150,99 +222,54 @@ export function AppShell() {
         </div>
 
         {/* Map */}
-        <div className="relative flex-1">
-          <RouteMap
-            route={currentRoute}
-            mapStyle={MAP_STYLES[mapStyle]}
-            onMapReady={handleMapReady}
-          />
-          <MapControls
-            currentStyle={mapStyle}
-            onStyleChange={setMapStyle}
-            onRecenter={handleRecenter}
-            hasRoute={!!currentRoute}
-          />
-        </div>
+        <div className="relative flex-1">{map}</div>
       </div>
+    )
+  }
 
-      {/* Mobile layout */}
-      <div className="flex h-dvh w-screen flex-col overflow-hidden lg:hidden">
-        {/* Full-screen map */}
-        <div className="absolute inset-0">
-          <RouteMap
-            route={currentRoute}
-            mapStyle={MAP_STYLES[mapStyle]}
-            onMapReady={handleMapReady}
-          />
-          <MapControls
-            currentStyle={mapStyle}
-            onStyleChange={setMapStyle}
-            onRecenter={handleRecenter}
-            hasRoute={!!currentRoute}
-          />
-        </div>
+  return (
+    <div className="flex h-dvh w-screen flex-col overflow-hidden">
+      {/* Full-screen map */}
+      <div className="absolute inset-0">{map}</div>
 
-        {/* Bottom sheet */}
-        <div
-          className="absolute bottom-0 left-0 right-0 z-20 flex flex-col rounded-t-3xl border-t border-stone-200 bg-white/95 backdrop-blur-xl shadow-2xl transition-all duration-300 ease-out dark:border-stone-700 dark:bg-stone-900/95"
-          style={{ height: sheetHeights[sheetSnap] }}
+      {/* Bottom sheet */}
+      <div
+        className="absolute bottom-0 left-0 right-0 z-20 flex flex-col rounded-t-3xl border-t border-stone-200 bg-white/95 backdrop-blur-xl shadow-2xl transition-all duration-300 ease-out dark:border-stone-700 dark:bg-stone-900/95"
+        style={sheetSnap === 'collapsed' ? undefined : { height: SHEET_HEIGHTS[sheetSnap] }}
+      >
+        {/* Drag handle */}
+        <button
+          className="flex w-full flex-col items-center pb-2 pt-3"
+          onClick={() =>
+            setSheetSnap(sheetSnap === 'collapsed' ? 'half' : sheetSnap === 'half' ? 'full' : 'collapsed')
+          }
+          aria-label={`${sheetSnap === 'collapsed' ? 'Expand' : 'Collapse'} bottom sheet`}
         >
-          {/* Drag handle */}
-          <button
-            className="flex w-full flex-col items-center pb-2 pt-3"
-            onClick={() =>
-              setSheetSnap(
-                sheetSnap === 'collapsed' ? 'half' : sheetSnap === 'half' ? 'full' : 'collapsed'
-              )
-            }
-            aria-label={`${sheetSnap === 'collapsed' ? 'Expand' : 'Collapse'} bottom sheet`}
-          >
-            <div className="h-1 w-10 rounded-full bg-stone-300 dark:bg-stone-600" />
-          </button>
+          <div className="h-1 w-10 rounded-full bg-stone-300 dark:bg-stone-600" />
+        </button>
 
-          {/* Logo row (visible when not collapsed) */}
-          <div
-            className={cn(
-              'flex items-center justify-between px-4 pb-2',
-              sheetSnap === 'collapsed' && 'hidden'
-            )}
-          >
+        {/* Logo row (visible when not collapsed) */}
+        <div className={cn('relative z-30 flex min-w-0 items-center gap-2 px-4 pb-2', sheetSnap === 'collapsed' && 'hidden')}>
+          <div className="min-w-0 flex-1">
             <Logo />
-            <Button
-              variant="ghost"
-              size="icon"
-              onClick={() => setTheme(theme === 'dark' ? 'light' : 'dark')}
-              aria-label="Toggle dark mode"
-              className="h-8 w-8"
-            >
-              {theme === 'dark' ? <Sun className="h-4 w-4" /> : <Moon className="h-4 w-4" />}
-            </Button>
           </div>
-
-          {/* Chat + route card when expanded */}
-          {sheetSnap !== 'collapsed' && (
-            <div className="flex flex-1 flex-col overflow-hidden">
-              <div className="flex-1 overflow-y-auto">
-                {currentRoute && (
-                  <div className="px-4 pb-3 overflow-y-auto">
-                    <RouteCard
-                      route={currentRoute}
-                      alternatives={routeAlternatives}
-                      selectedRouteId={currentRoute.id}
-                      onSelectAlternative={selectRoute}
-                      pace={defaultPace}
-                    />
-                  </div>
-                )}
-                <ChatThread />
-              </div>
-            </div>
-          )}
-
-          {/* Prompt input always visible */}
-          <PromptInput />
+          <HeaderActions />
         </div>
+
+        {/* Chat + route card when expanded */}
+        {sheetSnap !== 'collapsed' && (
+          <div className="flex flex-1 flex-col overflow-hidden">
+            <div className="flex-1 overflow-y-auto">
+              {routeCard && <div className="px-4 pb-3 overflow-y-auto">{routeCard}</div>}
+              <ChatThread coverage={coverage} />
+            </div>
+          </div>
+        )}
+
+        {/* Prompt input always visible */}
+        {sheetSnap !== 'collapsed' && <AppliedPreferences />}
+        <PromptInput />
       </div>
-    </>
+    </div>
   )
 }
