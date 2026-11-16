@@ -1,16 +1,16 @@
 @import "tailwindcss";
 @import "tw-animate-css";
 @import "shadcn/tailwind.css";
-@import "mapbox-gl/dist/mapbox-gl.css";
+@import "maplibre-gl/dist/maplibre-gl.css";
 
 @custom-variant dark (&:is(.dark *));
 
 @theme inline {
   --color-background: var(--background);
   --color-foreground: var(--foreground);
-  --font-sans: var(--font-sans);
+  --font-sans: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --font-mono: var(--font-geist-mono);
-  --font-heading: var(--font-sans);
+  --font-heading: var(--font-inter), ui-sans-serif, system-ui, sans-serif;
   --color-sidebar-ring: var(--sidebar-ring);
   --color-sidebar-border: var(--sidebar-border);
   --color-sidebar-accent-foreground: var(--sidebar-accent-foreground);
@@ -123,9 +123,50 @@
     @apply border-border outline-ring/50;
   }
   body {
-    @apply bg-background text-foreground;
+    @apply bg-background text-foreground font-sans;
   }
   html {
     @apply font-sans;
   }
+}
+
+/* MapLibre popups and controls are white with dark icons; match the dark map instead. */
+html.dark .maplibregl-popup-content {
+  background: var(--popover);
+  color: var(--popover-foreground);
+}
+html.dark .maplibregl-popup-close-button {
+  color: var(--muted-foreground);
+}
+html.dark .maplibregl-popup-close-button:hover {
+  background: var(--accent);
+}
+html.dark .maplibregl-popup-anchor-top .maplibregl-popup-tip,
+html.dark .maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+html.dark .maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+  border-bottom-color: var(--popover);
+}
+html.dark .maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+html.dark .maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+html.dark .maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+  border-top-color: var(--popover);
+}
+html.dark .maplibregl-popup-anchor-left .maplibregl-popup-tip {
+  border-right-color: var(--popover);
+}
+html.dark .maplibregl-popup-anchor-right .maplibregl-popup-tip {
+  border-left-color: var(--popover);
+}
+.dark .maplibregl-ctrl-group {
+  background: var(--popover);
+}
+.dark .maplibregl-ctrl-group button + button {
+  border-top-color: var(--border);
+}
+.dark .maplibregl-ctrl-icon {
+  filter: invert(1);
+}
+.dark .maplibregl-ctrl-attrib.maplibregl-compact {
+  background: var(--popover);
+  color: var(--popover-foreground);
 }

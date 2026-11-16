@@ -1,8 +1,8 @@
 import { useRef, useCallback } from 'react'
-import type mapboxgl from 'mapbox-gl'
+import type { Map as MapLibreMap } from 'maplibre-gl'
 
 export function useMapInteraction() {
-  const mapRef = useRef<mapboxgl.Map | null>(null)
+  const mapRef = useRef<MapLibreMap | null>(null)
 
   const flyToRoute = useCallback((coordinates: [number, number][]) => {
     if (!mapRef.current || coordinates.length === 0) return

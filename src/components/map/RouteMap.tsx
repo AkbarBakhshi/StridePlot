@@ -1,37 +1,249 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import type { MapLayerMouseEvent } from 'mapbox-gl'
-import type mapboxgl from 'mapbox-gl'
-import type { LiveRoute } from '@/lib/types'
-import { SURFACE_COLORS, DEFAULT_CENTER, DEFAULT_ZOOM } from '@/lib/mapbox'
+import { useTheme } from 'next-themes'
+import type {
+  ExpressionSpecification,
+  Map as MapLibreMap,
+  MapLayerMouseEvent,
+  MapMouseEvent,
+  Popup,
+} from 'maplibre-gl'
+import type { AvoidedSection, LiveRoute, RoutePoiType } from '@/lib/types'
+import { surfaceColors, SURFACE_LABELS, SURFACE_PATTERNS, DEFAULT_CENTER, DEFAULT_ZOOM } from '@/lib/mapbox'
+import { ensurePoiImages, poiIconUrl, POI_TYPES } from '@/lib/map-symbols'
+import { resolveMapStyle } from '@/lib/dark-map-style'
+import { surfaceLinesFromFeatures } from '@/lib/surface-line'
+import { useProfileStore } from '@/lib/profile-store'
+import { formatDistance, formatMarker, KM_PER_MILE, type DistanceUnit } from '@/lib/units'
 
-const SURFACE_LABELS: Record<string, string> = {
-  trail: 'Trail',
-  greenway: 'Greenway',
-  sidewalk: 'Sidewalk',
-  residential: 'Residential',
-  residential_quiet: 'Quiet street',
-  primary_road: 'Road',
-  highway: 'Highway',
-  any: 'Mixed',
+const POI_SOURCE_ID = 'route-pois-source'
+const POI_MAJOR_LAYER_ID = 'route-pois-major'
+const POI_CROSSINGS_LAYER_ID = 'route-pois-crossings'
+const POI_LAYER_IDS = [POI_CROSSINGS_LAYER_ID, POI_MAJOR_LAYER_ID]
+
+const POI_LABELS: Record<RoutePoiType, string> = {
+  traffic_signal: 'Traffic light',
+  crossing: 'Road crossing',
+  railway_crossing: 'Railway crossing',
+  water: 'Water',
+  restroom: 'Restroom',
+}
+const AVOIDED_SOURCE_ID = 'avoided-sections-source'
+const AVOIDED_LAYER_ID = 'avoided-sections-layer'
+const NO_SECTIONS: AvoidedSection[] = []
+
+type LayerListener = {
+  event: 'mouseenter' | 'mouseleave' | 'mousemove' | 'click'
+  layerId: string
+  handler: (e: MapLayerMouseEvent) => void
 }
 
 interface Props {
   route: LiveRoute | null
   mapStyle: string
-  onMapReady?: (map: mapboxgl.Map) => void
+  onMapReady?: (map: MapLibreMap) => void
+  avoidedSections?: AvoidedSection[]
+  /** Called when the runner picks "Avoid this section" on a route segment. */
+  onAvoidSection?: (section: AvoidedSection) => void
+  /** Pixels at the bottom of the map hidden by other UI (the mobile sheet); routes are framed above it. */
+  bottomInset?: number
+  /** Every option on offer; the ones not selected are drawn faintly and can be clicked. */
+  alternatives?: LiveRoute[]
+  onSelectAlternative?: (routeId: string) => void
+  /** A start the runner picked on the map. */
+  pinnedStart?: { lat: number; lng: number } | null
+  /** Called when the runner picks "Start runs here" on an empty part of the map. */
+  onPickStart?: (start: { lat: number; lng: number }) => void
+  /** A point on the route to highlight: where the cursor is on the elevation chart. */
+  hoverPoint?: { lat: number; lng: number } | null
 }
 
-export function RouteMap({ route, mapStyle, onMapReady }: Props) {
+/** A single dot the map keeps on top: add it, move it, or take it away. */
+function showDot(
+  map: MapLibreMap,
+  id: string,
+  point: { lat: number; lng: number } | null | undefined,
+  paint: { color: string; radius: number }
+) {
+  const source = map.getSource(id) as { setData?: (data: GeoJSON.Feature) => void } | undefined
+  if (!point) {
+    if (map.getLayer(id)) map.removeLayer(id)
+    if (source) map.removeSource(id)
+    return
+  }
+  const data: GeoJSON.Feature = {
+    type: 'Feature',
+    properties: {},
+    geometry: { type: 'Point', coordinates: [point.lng, point.lat] },
+  }
+  if (source?.setData) source.setData(data)
+  else {
+    map.addSource(id, { type: 'geojson', data })
+    map.addLayer({
+      id,
+      type: 'circle',
+      source: id,
+      paint: {
+        'circle-radius': paint.radius,
+        'circle-color': paint.color,
+        'circle-stroke-width': 2.5,
+        'circle-stroke-color': '#ffffff',
+      },
+    })
+  }
+  map.moveLayer(id)
+}
+
+const NO_ROUTES: LiveRoute[] = []
+const METERS_PER_DEGREE = 111_320
+const PATTERN_LAYER_PREFIX = 'route-pattern-'
+
+/** A surface's pattern as a legend swatch: its colour, with the map's centre line or dashes on top. */
+function SurfaceSwatch({ surface, color }: { surface: string; color: string }) {
+  const pattern = SURFACE_PATTERNS[surface]
+  const scale = pattern?.width ?? 1
+  return (
+    <svg width="22" height="8" viewBox="0 0 22 8" aria-hidden className="shrink-0">
+      <line x1="2" y1="4" x2="20" y2="4" stroke={color} strokeWidth="5" strokeLinecap="round" />
+      {pattern && (
+        <line
+          x1="3"
+          y1="4"
+          x2="19"
+          y2="4"
+          stroke="#ffffff"
+          strokeOpacity="0.95"
+          strokeWidth={pattern.width}
+          strokeLinecap={pattern.round ? 'round' : 'butt'}
+          strokeDasharray={pattern.dash.length > 0 ? pattern.dash.map((d) => Math.max(d * scale, 0.01)).join(' ') : undefined}
+        />
+      )}
+    </svg>
+  )
+}
+
+/** A point at each whole mile (or kilometre) along the route, as [lng, lat] with its number. */
+function mileMarkers(route: LiveRoute, unit: DistanceUnit): Array<{ coordinates: [number, number]; mile: number }> {
+  const points: number[][] = []
+  for (const feature of route.geojson.features) {
+    if (feature.geometry.type === 'LineString') points.push(...feature.geometry.coordinates)
+  }
+  if (points.length < 2) return []
+  const along = [0]
+  for (let i = 1; i < points.length; i++) {
+    const [lng1, lat1] = points[i - 1]
+    const [lng2, lat2] = points[i]
+    along.push(
+      along[i - 1] +
+        Math.hypot((lat2 - lat1) * METERS_PER_DEGREE, (lng2 - lng1) * METERS_PER_DEGREE * Math.cos((lat1 * Math.PI) / 180))
+    )
+  }
+  const total = along[along.length - 1]
+  if (total === 0) return []
+  const markers: Array<{ coordinates: [number, number]; mile: number }> = []
+  let i = 1
+  const step = unit === 'km' ? 1 / KM_PER_MILE : 1
+  // The last marker is left out when it sits on top of the finish.
+  for (let mile = 1; mile * step <= route.distance_miles - 0.15; mile++) {
+    const target = ((mile * step) / route.distance_miles) * total
+    while (i < along.length - 1 && along[i] < target) i++
+    const t = along[i] > along[i - 1] ? (target - along[i - 1]) / (along[i] - along[i - 1]) : 0
+    markers.push({
+      mile,
+      coordinates: [
+        points[i - 1][0] + (points[i][0] - points[i - 1][0]) * t,
+        points[i - 1][1] + (points[i][1] - points[i - 1][1]) * t,
+      ],
+    })
+  }
+  return markers
+}
+
+const FIT_PADDING = 60
+
+export function RouteMap({
+  route,
+  mapStyle,
+  onMapReady,
+  avoidedSections = NO_SECTIONS,
+  onAvoidSection,
+  bottomInset = 0,
+  alternatives = NO_ROUTES,
+  onSelectAlternative,
+  pinnedStart,
+  onPickStart,
+  hoverPoint,
+}: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
-  const mapRef = useRef<mapboxgl.Map | null>(null)
-  const popupRef = useRef<mapboxgl.Popup | null>(null)
+  const mapRef = useRef<MapLibreMap | null>(null)
+  const popupRef = useRef<Popup | null>(null)
+  const sectionPopupRef = useRef<Popup | null>(null)
+  const onAvoidSectionRef = useRef(onAvoidSection)
+  // Read when a route is framed; a change on its own shouldn't redraw the route.
+  const bottomInsetRef = useRef(bottomInset)
+  const onSelectAlternativeRef = useRef(onSelectAlternative)
+  const onPickStartRef = useRef(onPickStart)
+  /** The route last framed, so picking another option of the same request doesn't move the map. */
+  const framedRef = useRef<string | null>(null)
   const appliedStyleRef = useRef<string | null>(null)
-  const segmentListenersRef = useRef<
-    Array<{ layerId: string; onEnter: (e: MapLayerMouseEvent) => void; onLeave: () => void }>
-  >([])
+  const layerListenersRef = useRef<LayerListener[]>([])
   const [isLoaded, setIsLoaded] = useState(false)
+  const { resolvedTheme } = useTheme()
+  const dark = resolvedTheme === 'dark'
+  const colors = surfaceColors(dark)
+  const units = useProfileStore((s) => s.units)
+
+  useEffect(() => {
+    onAvoidSectionRef.current = onAvoidSection
+  }, [onAvoidSection])
+
+  useEffect(() => {
+    bottomInsetRef.current = bottomInset
+  }, [bottomInset])
+
+  useEffect(() => {
+    onSelectAlternativeRef.current = onSelectAlternative
+  }, [onSelectAlternative])
+
+  useEffect(() => {
+    onPickStartRef.current = onPickStart
+  }, [onPickStart])
+
+  // A click on the bare map offers to start runs there.
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !isLoaded) return
+    const offerStart = (e: MapMouseEvent) => {
+      if (!onPickStartRef.current || !sectionPopupRef.current) return
+      const onRoute = map
+        .queryRenderedFeatures(e.point)
+        .some((f) => /^(segment-layer-|alt-route-|route-pois-)/.test(f.layer.id))
+      if (onRoute) return
+      const { lat, lng } = e.lngLat
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = 'Start runs here'
+      button.className = 'rounded-md bg-green-600 px-2 py-1 text-xs font-medium text-white hover:bg-green-700'
+      button.addEventListener('click', () => {
+        sectionPopupRef.current?.remove()
+        onPickStartRef.current?.({ lat, lng })
+      })
+      sectionPopupRef.current.setLngLat(e.lngLat).setDOMContent(button).addTo(map)
+    }
+    map.on('click', offerStart)
+    return () => {
+      map.off('click', offerStart)
+    }
+  }, [isLoaded])
+
+  // Dots kept above the route: the pinned start, and the elevation chart's cursor.
+  useEffect(() => {
+    const map = mapRef.current
+    if (!map || !isLoaded) return
+    showDot(map, 'pinned-start', pinnedStart, { color: '#16a34a', radius: 7 })
+    showDot(map, 'hover-point', hoverPoint, { color: '#f59e0b', radius: 6 })
+  }, [pinnedStart, hoverPoint, isLoaded, route, alternatives, avoidedSections, dark])
 
   // Active surfaces from breakdown (percent > 0)
   const activeSurfaces = route
@@ -41,46 +253,70 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
         .map(([surface]) => surface)
     : []
 
+  const poiTypes = POI_TYPES.filter((type) => route?.pois?.some((poi) => poi.type === type))
+  // Drawn once in the browser (this component never renders on the server).
+  const [poiIcons] = useState(() =>
+    Object.fromEntries(POI_TYPES.map((type) => [type, typeof document === 'undefined' ? '' : poiIconUrl(type)]))
+  )
+
   // Initialize map
   useEffect(() => {
     if (!containerRef.current || mapRef.current) return
 
     let cancelled = false
 
-    import('mapbox-gl').then((mapboxgl) => {
+    import('maplibre-gl').then(async (maplibre) => {
+      const style = await resolveMapStyle(mapStyle).catch(() => mapStyle)
       if (cancelled || !containerRef.current) return
 
-      mapboxgl.default.accessToken = process.env.NEXT_PUBLIC_MAPBOX_TOKEN ?? ''
+      // The bundled worker URL is resolved next to the library chunk, which Next does not emit.
+      maplibre.setWorkerUrl(`/maplibre-gl-worker?v=${maplibre.getVersion()}`)
 
-      const map = new mapboxgl.default.Map({
+      const map = new maplibre.Map({
         container: containerRef.current,
-        style: mapStyle,
+        style,
         center: DEFAULT_CENTER,
         zoom: DEFAULT_ZOOM,
         attributionControl: false,
       })
 
       map.addControl(
-        new mapboxgl.default.NavigationControl({ showCompass: false }),
+        new maplibre.NavigationControl({ showCompass: false }),
         'top-right'
       )
       map.addControl(
-        new mapboxgl.default.AttributionControl({ compact: true }),
+        new maplibre.AttributionControl({ compact: true }),
         'bottom-right'
       )
 
-      popupRef.current = new mapboxgl.default.Popup({
+      installRoutePopupTheme()
+      popupRef.current = new maplibre.Popup({
+        className: 'route-popup',
         closeButton: false,
         closeOnClick: false,
+      })
+      sectionPopupRef.current = new maplibre.Popup({
+        className: 'route-popup',
+        closeButton: true,
+        closeOnClick: true,
+        maxWidth: '240px',
       })
 
       appliedStyleRef.current = mapStyle
 
-      map.on('load', () => {
+      const reveal = () => {
         ensureRouteArrowImage(map)
+        ensurePoiImages(map)
         setIsLoaded(true)
+      }
+      // `load` waits for every tile. A style swap can finish without firing it again.
+      map.on('style.load', reveal)
+      map.on('load', () => {
+        reveal()
         onMapReady?.(map)
       })
+      // A style object can finish loading inside the constructor, before these listeners exist.
+      if (map.isStyleLoaded()) reveal()
 
       mapRef.current = map
     })
@@ -97,18 +333,32 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
 
   // Update style
   useEffect(() => {
-    if (!mapRef.current || !isLoaded) return
-
     const map = mapRef.current
+    if (!map || !isLoaded) return
     if (appliedStyleRef.current === mapStyle) return
 
+    let cancelled = false
     appliedStyleRef.current = mapStyle
     setIsLoaded(false)
-    map.once('style.load', () => {
-      ensureRouteArrowImage(map)
-      setIsLoaded(true)
-    })
-    map.setStyle(mapStyle)
+    resolveMapStyle(mapStyle)
+      .catch(() => mapStyle)
+      .then((style) => {
+        if (cancelled) return
+        let revealed = false
+        const reveal = () => {
+          if (revealed) return
+          revealed = true
+          ensureRouteArrowImage(map)
+          ensurePoiImages(map)
+          setIsLoaded(true)
+        }
+        map.once('style.load', reveal)
+        map.setStyle(style, { diff: false })
+        if (map.isStyleLoaded()) reveal()
+      })
+    return () => {
+      cancelled = true
+    }
   }, [mapStyle, isLoaded])
 
   // Render route
@@ -116,11 +366,13 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
     const map = mapRef.current
     if (!map || !isLoaded) return
 
-    for (const { layerId, onEnter, onLeave } of segmentListenersRef.current) {
-      map.off('mouseenter', layerId, onEnter)
-      map.off('mouseleave', layerId, onLeave)
+    for (const { event, layerId, handler } of layerListenersRef.current) map.off(event, layerId, handler)
+    layerListenersRef.current = []
+    const listen = (event: LayerListener['event'], layerId: string, handler: LayerListener['handler']) => {
+      map.on(event, layerId, handler)
+      layerListenersRef.current.push({ event, layerId, handler })
     }
-    segmentListenersRef.current = []
+    sectionPopupRef.current?.remove()
 
     // Clear all previous route layers then sources.
     // Scan the live style rather than using a hardcoded count — the number of
@@ -130,9 +382,15 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
     layerIds.forEach((id) => {
       if (
         id.startsWith('segment-layer-') ||
+        id.startsWith('route-surface-') ||
+        id.startsWith('alt-route-') ||
+        id.startsWith(PATTERN_LAYER_PREFIX) ||
+        id === 'mile-markers-text' ||
         id === 'mile-markers-layer' ||
         id === 'start-dot' ||
-        id === 'route-arrows-layer'
+        id === 'route-arrows-layer' ||
+        id === AVOIDED_LAYER_ID ||
+        POI_LAYER_IDS.includes(id)
       ) {
         if (map.getLayer(id)) map.removeLayer(id)
       }
@@ -141,79 +399,216 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
     sourceIds.forEach((id) => {
       if (
         id.startsWith('segment-source-') ||
+        id === 'segment-source-all' ||
+        id.startsWith('route-surface-') ||
+        id.startsWith('alt-route-') ||
         id === 'mile-markers-source' ||
         id === 'start-source' ||
-        id === 'route-arrows-source'
+        id === 'route-arrows-source' ||
+        id === AVOIDED_SOURCE_ID ||
+        id === POI_SOURCE_ID
       ) {
         if (map.getSource(id)) map.removeSource(id)
       }
     })
+
+    if (avoidedSections.length > 0) {
+      map.addSource(AVOIDED_SOURCE_ID, {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: avoidedSections.map((section) => ({
+            type: 'Feature',
+            geometry: { type: 'LineString', coordinates: section.line },
+            properties: { name: section.name },
+          })),
+        },
+      })
+      map.addLayer({
+        id: AVOIDED_LAYER_ID,
+        type: 'line',
+        source: AVOIDED_SOURCE_ID,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-color': '#dc2626', 'line-width': 3, 'line-opacity': 0.8, 'line-dasharray': [1.5, 1.5] },
+      })
+    }
 
     if (!route) return
 
     const features = route.geojson?.features ?? []
     if (features.length === 0) return
 
-    // Add each GeoJSON feature as a separate source/layer
-    features.forEach((feature, i) => {
-      if (feature.geometry.type !== 'LineString') return
-
-      const sourceId = `segment-source-${i}`
-      const layerId = `segment-layer-${i}`
-      const surface = (feature.properties?.surface_type as string) ?? 'residential'
-      const name = (feature.properties?.name as string) ?? ''
-      const color = SURFACE_COLORS[surface] ?? '#22c55e'
-
+    // The other options, faint and underneath, so they can be compared and picked on the map.
+    alternatives.forEach((option, index) => {
+      if (option.id === route.id) return
+      const coordinates = option.geojson.features.flatMap((f) =>
+        f.geometry.type === 'LineString' ? f.geometry.coordinates : []
+      )
+      if (coordinates.length < 2) return
+      const sourceId = `alt-route-source-${index}`
       map.addSource(sourceId, {
         type: 'geojson',
-        data: {
-          type: 'Feature',
-          geometry: feature.geometry,
-          properties: { name, surface },
-        },
+        data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates } },
       })
-
-      // Casing (dark outline for contrast)
       map.addLayer({
-        id: `${layerId}-casing`,
+        id: `alt-route-layer-${index}`,
         type: 'line',
         source: sourceId,
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': '#1c1917', 'line-width': 6, 'line-opacity': 0.3 },
+        paint: { 'line-color': dark ? '#a8a29e' : '#57534e', 'line-width': 3, 'line-opacity': 0.45 },
       })
-
+      const hitId = `alt-route-hit-${index}`
       map.addLayer({
-        id: layerId,
+        id: hitId,
         type: 'line',
         source: sourceId,
-        layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': color, 'line-width': 4 },
+        paint: { 'line-color': '#000000', 'line-width': 14, 'line-opacity': 0 },
       })
-
-      // Hover tooltip (handlers registered once per layer; cleared when route changes)
-      const onEnter = (e: MapLayerMouseEvent) => {
+      const label = document.createElement('div')
+      label.textContent = `Option ${index + 1} · ${formatDistance(option.distance_miles, units)} — click to select`
+      listen('mouseenter', hitId, (e) => {
         map.getCanvas().style.cursor = 'pointer'
-        const props = e.features?.[0]?.properties as
-          | { name?: string; surface?: string }
-          | undefined
-        if (props && popupRef.current) {
-          const surfaceLabel = String(props.surface ?? '')
-            .replace(/_/g, ' ')
-          popupRef.current
-            .setLngLat(e.lngLat)
-            .setHTML(
-              `<strong>${String(props.name ?? '')}</strong><br/><small>${surfaceLabel}</small>`
-            )
-            .addTo(map)
-        }
-      }
-      const onLeave = () => {
+        if (!sectionPopupRef.current?.isOpen()) popupRef.current?.setLngLat(e.lngLat).setDOMContent(label).addTo(map)
+      })
+      listen('mouseleave', hitId, () => {
         map.getCanvas().style.cursor = ''
         popupRef.current?.remove()
+      })
+      listen('click', hitId, (e) => {
+        // The selected route is drawn on top: a click that lands on it is for it.
+        const onSelected = map
+          .queryRenderedFeatures(e.point)
+          .some((f) => f.layer.id.startsWith('segment-layer-'))
+        if (!onSelected) onSelectAlternativeRef.current?.(option.id)
+      })
+    })
+
+    // One line for the whole route. Separate layers per segment let a later
+    // segment's round cap paint over the previous segment, so a short sidewalk
+    // or crossing showed the neighboring color.
+    surfaceLinesFromFeatures(features, colors).forEach((line, index) => {
+      const sourceId = `route-surface-source-${index}`
+      map.addSource(sourceId, {
+        type: 'geojson',
+        lineMetrics: true,
+        data: {
+          type: 'Feature',
+          properties: {},
+          geometry: { type: 'LineString', coordinates: line.coordinates },
+        },
+      })
+      map.addLayer({
+        id: `route-surface-casing-${index}`,
+        type: 'line',
+        source: sourceId,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: {
+          'line-color': dark ? '#0c0e14' : '#1c1917',
+          'line-width': dark ? 7 : 6,
+          'line-opacity': dark ? 0.95 : 0.3,
+        },
+      })
+      map.addLayer({
+        id: `route-surface-layer-${index}`,
+        type: 'line',
+        source: sourceId,
+        layout: { 'line-join': 'round', 'line-cap': 'round' },
+        paint: { 'line-width': 4, 'line-gradient': line.gradient as ExpressionSpecification },
+      })
+    })
+
+    // One source and one wide invisible layer take hover and taps for every segment.
+    const hitLayerId = 'segment-layer-hit'
+    map.addSource('segment-source-all', {
+      type: 'geojson',
+      data: {
+        type: 'FeatureCollection',
+        features: features.flatMap((feature, index) =>
+          feature.geometry.type === 'LineString'
+            ? [
+                {
+                  type: 'Feature' as const,
+                  geometry: feature.geometry,
+                  properties: {
+                    index,
+                    name: (feature.properties?.name as string) ?? '',
+                    surface: (feature.properties?.surface_type as string) ?? 'residential',
+                  },
+                },
+              ]
+            : []
+        ),
+      },
+    })
+    // Each surface's pattern down the middle of the line, so surfaces differ by more than colour.
+    for (const [surface, pattern] of Object.entries(SURFACE_PATTERNS)) {
+      if (!features.some((f) => f.properties?.surface_type === surface)) continue
+      map.addLayer({
+        id: `${PATTERN_LAYER_PREFIX}${surface}`,
+        type: 'line',
+        source: 'segment-source-all',
+        filter: ['==', ['get', 'surface'], surface],
+        layout: { 'line-join': 'round', 'line-cap': pattern.round ? 'round' : 'butt' },
+        paint: {
+          'line-color': '#ffffff',
+          'line-opacity': 0.95,
+          'line-width': pattern.width,
+          ...(pattern.dash.length > 0 ? { 'line-dasharray': pattern.dash } : {}),
+        },
+      })
+    }
+    map.addLayer({
+      id: hitLayerId,
+      type: 'line',
+      source: 'segment-source-all',
+      layout: { 'line-join': 'round', 'line-cap': 'round' },
+      paint: { 'line-color': '#000000', 'line-width': 16, 'line-opacity': 0 },
+    })
+    const segmentAt = (e: MapLayerMouseEvent) => {
+      const properties = e.features?.[0]?.properties
+      if (!properties) return null
+      const surface = String(properties.surface ?? 'residential')
+      return {
+        index: Number(properties.index),
+        name: String(properties.name ?? ''),
+        surfaceLabel: SURFACE_LABELS[surface] ?? surface.replace(/_/g, ' '),
       }
-      map.on('mouseenter', layerId, onEnter)
-      map.on('mouseleave', layerId, onLeave)
-      segmentListenersRef.current.push({ layerId, onEnter, onLeave })
+    }
+    listen('mousemove', hitLayerId, (e) => {
+      const segment = segmentAt(e)
+      map.getCanvas().style.cursor = 'pointer'
+      if (!segment || !popupRef.current || sectionPopupRef.current?.isOpen()) return
+      popupRef.current.setLngLat(e.lngLat).setDOMContent(segmentLabel(segment.name, segment.surfaceLabel)).addTo(map)
+    })
+    listen('mouseleave', hitLayerId, () => {
+      map.getCanvas().style.cursor = ''
+      popupRef.current?.remove()
+    })
+    listen('click', hitLayerId, (e) => {
+      const segment = segmentAt(e)
+      if (!segment || !sectionPopupRef.current || !onAvoidSectionRef.current) return
+      // A tap on a water, restroom or crossing dot is for the dot.
+      if (map.queryRenderedFeatures(e.point).some((f) => POI_LAYER_IDS.includes(f.layer.id))) return
+      popupRef.current?.remove()
+      const { name, surfaceLabel } = segment
+      const geometry = features[segment.index]?.geometry
+      if (geometry?.type !== 'LineString') return
+      const content = segmentLabel(name, surfaceLabel)
+      const button = document.createElement('button')
+      button.type = 'button'
+      button.textContent = 'Avoid this section'
+      button.className =
+        'mt-2 w-full rounded-md bg-red-600 px-2 py-1 text-xs font-medium text-white hover:bg-red-700'
+      button.addEventListener('click', () => {
+        sectionPopupRef.current?.remove()
+        onAvoidSectionRef.current?.({
+          id: Math.random().toString(36).slice(2, 10),
+          name: name && name !== 'Unnamed' ? name : `an unnamed ${surfaceLabel || 'path'}`,
+          line: geometry.coordinates as [number, number][],
+        })
+      })
+      content.appendChild(button)
+      sectionPopupRef.current.setLngLat(e.lngLat).setDOMContent(content).addTo(map)
     })
 
     // Directional arrows overlay — combined LineString from all features
@@ -250,6 +645,109 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
       }
     }
 
+    if (route.pois && route.pois.length > 0) {
+      map.addSource(POI_SOURCE_ID, {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: route.pois.map((poi) => ({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [poi.lng, poi.lat] },
+            properties: {
+              type: poi.type,
+              label: `${POI_LABELS[poi.type]}${poi.name ? `: ${poi.name}` : ''} · ${formatMarker(poi.mile, units)}`,
+            },
+          })),
+        },
+      })
+      // Icons, not plain dots: each type has its own glyph (lib/map-symbols.ts).
+      const icon: ExpressionSpecification = ['concat', 'poi-', ['get', 'type']]
+      // Plain crossings are frequent; only show them once zoomed in.
+      map.addLayer({
+        id: POI_CROSSINGS_LAYER_ID,
+        type: 'symbol',
+        source: POI_SOURCE_ID,
+        minzoom: 14.5,
+        filter: ['==', ['get', 'type'], 'crossing'],
+        layout: { 'icon-image': icon, 'icon-size': 0.6, 'icon-allow-overlap': true, 'icon-ignore-placement': true },
+      })
+      map.addLayer({
+        id: POI_MAJOR_LAYER_ID,
+        type: 'symbol',
+        source: POI_SOURCE_ID,
+        filter: ['!=', ['get', 'type'], 'crossing'],
+        layout: {
+          'icon-image': icon,
+          'icon-size': ['match', ['get', 'type'], 'water', 1, 'restroom', 1, 0.8],
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+      })
+
+      for (const layerId of POI_LAYER_IDS) {
+        // Touch screens have no hover: a tap opens the same label.
+        listen('click', layerId, (e) => {
+          const label = e.features?.[0]?.properties?.label
+          if (!label || !sectionPopupRef.current) return
+          e.originalEvent.stopPropagation()
+          popupRef.current?.remove()
+          const content = document.createElement('strong')
+          content.textContent = String(label)
+          sectionPopupRef.current.setLngLat(e.lngLat).setDOMContent(content).addTo(map)
+        })
+        listen('mouseenter', layerId, (e) => {
+          map.getCanvas().style.cursor = 'pointer'
+          const label = e.features?.[0]?.properties?.label
+          if (label && popupRef.current) {
+            popupRef.current.setLngLat(e.lngLat).setText(String(label)).addTo(map)
+          }
+        })
+        listen('mouseleave', layerId, () => {
+          map.getCanvas().style.cursor = ''
+          popupRef.current?.remove()
+        })
+      }
+    }
+
+    const markers = mileMarkers(route, units)
+    if (markers.length > 0) {
+      map.addSource('mile-markers-source', {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: markers.map((marker) => ({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: marker.coordinates },
+            properties: { mile: String(marker.mile) },
+          })),
+        },
+      })
+      map.addLayer({
+        id: 'mile-markers-layer',
+        type: 'circle',
+        source: 'mile-markers-source',
+        paint: {
+          'circle-radius': 8,
+          'circle-color': dark ? '#1c1917' : '#ffffff',
+          'circle-stroke-width': 1.5,
+          'circle-stroke-color': dark ? '#e7e5e4' : '#44403c',
+        },
+      })
+      map.addLayer({
+        id: 'mile-markers-text',
+        type: 'symbol',
+        source: 'mile-markers-source',
+        layout: {
+          'text-field': ['get', 'mile'],
+          'text-size': 10,
+          'text-font': ['Noto Sans Bold'],
+          'text-allow-overlap': true,
+          'text-ignore-placement': true,
+        },
+        paint: { 'text-color': dark ? '#fafaf9' : '#1c1917' },
+      })
+    }
+
     // Start/end pulsing dot — first coord of first feature
     const firstFeature = features[0]
     if (firstFeature?.geometry.type === 'LineString') {
@@ -275,20 +773,43 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
       })
     }
 
-    // Fit bounds using bbox
-    const bbox = route.bbox
+    // The route's layers were just added above the pin and the chart cursor; put those back on top.
+    for (const id of ['pinned-start', 'hover-point']) {
+      if (map.getLayer(id)) map.moveLayer(id)
+    }
+
+    // Fit bounds using bbox — over every option, once per request, so choosing between
+    // them doesn't move the map.
+    const shown = alternatives.some((option) => option.id === route.id) ? alternatives : [route]
+    const frameKey = shown.map((option) => option.id).join('|')
+    const bbox: [number, number, number, number] = [
+      Math.min(...shown.map((option) => option.bbox[0])),
+      Math.min(...shown.map((option) => option.bbox[1])),
+      Math.max(...shown.map((option) => option.bbox[2])),
+      Math.max(...shown.map((option) => option.bbox[3])),
+    ]
     if (
+      framedRef.current !== frameKey &&
       bbox &&
       bbox.length >= 4 &&
       bbox.every((x) => typeof x === 'number' && Number.isFinite(x))
     ) {
       try {
+        framedRef.current = frameKey
         map.fitBounds(
           [
             [bbox[0], bbox[1]],
             [bbox[2], bbox[3]],
           ],
-          { padding: 60, duration: 800 }
+          {
+            padding: {
+              top: FIT_PADDING,
+              left: FIT_PADDING,
+              right: FIT_PADDING,
+              bottom: FIT_PADDING + bottomInsetRef.current,
+            },
+            duration: 800,
+          }
         )
       } catch {
         // style not ready or invalid bounds — map still shows segments
@@ -296,13 +817,10 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
     }
 
     return () => {
-      for (const { layerId, onEnter, onLeave } of segmentListenersRef.current) {
-        map.off('mouseenter', layerId, onEnter)
-        map.off('mouseleave', layerId, onLeave)
-      }
-      segmentListenersRef.current = []
+      for (const { event, layerId, handler } of layerListenersRef.current) map.off(event, layerId, handler)
+      layerListenersRef.current = []
     }
-  }, [route, isLoaded])
+  }, [route, alternatives, avoidedSections, isLoaded, dark, colors, units])
 
   return (
     <div className="relative h-full w-full">
@@ -318,30 +836,102 @@ export function RouteMap({ route, mapStyle, onMapReady }: Props) {
         aria-label="Route map"
       />
       {activeSurfaces.length > 0 && (
-        <div className="absolute bottom-8 left-2 z-10 rounded-lg border border-white/20 bg-black/60 px-3 py-2 backdrop-blur-sm">
-          <p className="mb-1.5 text-[0.6rem] font-semibold uppercase tracking-widest text-white/50">
-            Surface
-          </p>
+        <div
+          role="group"
+          aria-label="Map legend"
+          className="absolute bottom-8 left-2 z-10 rounded-lg border border-white/20 bg-black/60 px-3 py-2 backdrop-blur-sm"
+        >
+          <p className="mb-1.5 text-[0.7rem] font-semibold uppercase tracking-wider text-white/70">Surface</p>
           <ul className="space-y-1">
             {activeSurfaces.map((surface) => (
               <li key={surface} className="flex items-center gap-2">
-                <span
-                  className="h-2.5 w-2.5 shrink-0 rounded-full"
-                  style={{ backgroundColor: SURFACE_COLORS[surface] ?? '#888' }}
-                />
+                <SurfaceSwatch surface={surface} color={colors[surface] ?? '#888'} />
                 <span className="text-xs text-white/90">
                   {SURFACE_LABELS[surface] ?? surface}
+                  {SURFACE_PATTERNS[surface] && <span className="sr-only"> ({SURFACE_PATTERNS[surface].label})</span>}
                 </span>
               </li>
             ))}
           </ul>
+          {poiTypes.length > 0 && (
+            <>
+              <p className="mb-1.5 mt-2.5 text-[0.7rem] font-semibold uppercase tracking-wider text-white/70">
+                Along the way
+              </p>
+              <ul className="space-y-1">
+                {poiTypes.map((type) => (
+                  <li key={type} className="flex items-center gap-2">
+                    {/* eslint-disable-next-line @next/next/no-img-element -- a canvas-drawn data URL */}
+                    <img src={poiIcons[type]} alt="" width={14} height={14} className="shrink-0" />
+                    <span className="text-xs text-white/90">{POI_LABELS[type]}</span>
+                  </li>
+                ))}
+              </ul>
+            </>
+          )}
         </div>
       )}
     </div>
   )
 }
 
-function ensureRouteArrowImage(map: mapboxgl.Map) {
+/** MapLibre popup chrome is white. Injected here so an open tab picks it up without a cached stylesheet. */
+function installRoutePopupTheme() {
+  if (document.getElementById('route-popup-theme')) return
+  const style = document.createElement('style')
+  style.id = 'route-popup-theme'
+  style.textContent = `
+    html.dark .route-popup .maplibregl-popup-content {
+      background: var(--popover);
+      color: var(--popover-foreground);
+    }
+    html.dark .route-popup .maplibregl-popup-close-button {
+      color: var(--muted-foreground);
+    }
+    html.dark .route-popup .maplibregl-popup-close-button:hover {
+      background: var(--accent);
+      color: var(--accent-foreground);
+    }
+    html.dark .route-popup.maplibregl-popup-anchor-top .maplibregl-popup-tip,
+    html.dark .route-popup.maplibregl-popup-anchor-top-left .maplibregl-popup-tip,
+    html.dark .route-popup.maplibregl-popup-anchor-top-right .maplibregl-popup-tip {
+      border-bottom-color: var(--popover);
+    }
+    html.dark .route-popup.maplibregl-popup-anchor-bottom .maplibregl-popup-tip,
+    html.dark .route-popup.maplibregl-popup-anchor-bottom-left .maplibregl-popup-tip,
+    html.dark .route-popup.maplibregl-popup-anchor-bottom-right .maplibregl-popup-tip {
+      border-top-color: var(--popover);
+    }
+    html.dark .route-popup.maplibregl-popup-anchor-left .maplibregl-popup-tip {
+      border-right-color: var(--popover);
+    }
+    html.dark .route-popup.maplibregl-popup-anchor-right .maplibregl-popup-tip {
+      border-left-color: var(--popover);
+    }
+  `
+  document.head.appendChild(style)
+}
+
+function segmentLabel(name: string, surface: string): HTMLDivElement {
+  const container = document.createElement('div')
+  const named = name.trim() !== '' && name.trim().toLowerCase() !== 'unnamed'
+  if (!named) {
+    const type = document.createElement('strong')
+    type.className = 'capitalize'
+    type.textContent = surface
+    container.append(type)
+    return container
+  }
+  const title = document.createElement('strong')
+  title.textContent = name
+  const detail = document.createElement('div')
+  detail.className = 'text-xs capitalize opacity-70'
+  detail.textContent = surface
+  container.append(title, detail)
+  return container
+}
+
+function ensureRouteArrowImage(map: MapLibreMap) {
   if (map.hasImage('route-arrow')) return
 
   const canvas = document.createElement('canvas')
