@@ -42,3 +42,6 @@ next-env.d.ts
 
 assets/
 valhalla/
+graphhopper/data/
+# generated from the OSM extract (npm run extract-osm-data)
+/data/
