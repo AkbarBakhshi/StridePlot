@@ -1,0 +1,54 @@
+graphhopper:
+  # Overridden by docker-compose (-i / -o flags), kept here for running the jar directly.
+  datareader.file: /data/region.osm.pbf
+  graph.location: /data/gh/graph-cache
+  datareader.preferred_language: en
+
+  profiles:
+    - name: run
+      custom_model_files: [run.json]
+
+  custom_models.directory: /graphhopper-config/custom_models
+
+  # No CH/LM preparation: every request sends its own custom_model (flexible mode),
+  # which is fast enough for run-length routes on a state-sized graph.
+  profiles_ch: []
+  profiles_lm: []
+
+  graph.encoded_values: foot_access, foot_priority, foot_average_speed, foot_road_access, foot_network, hike_rating, mtb_rating, average_slope, max_slope, country, road_class, road_environment, surface, smoothness, track_type, crossing, footway
+
+  graph.elevation.provider: srtm
+  graph.elevation.cache_dir: /data/gh/elevation
+  graph.elevation.interpolate: bilinear
+  graph.elevation.edge_smoothing: moving_average
+  graph.elevation.edge_smoothing.moving_average.window_size: 150
+
+  prepare.min_network_size: 200
+  prepare.subnetworks.threads: 1
+
+  routing.snap_preventions_default: tunnel, ferry
+  routing.non_ch.max_waypoint_distance: 100000
+
+  # Runners never use motorways/trunks; dropping them keeps the graph smaller.
+  import.osm.ignored_highways: motorway,trunk
+
+  graph.dataaccess.default_type: RAM_STORE
+
+server:
+  application_connectors:
+    - type: http
+      port: 8989
+      bind_host: 0.0.0.0
+      max_request_header_size: 50k
+  request_log:
+    appenders: []
+  admin_connectors:
+    - type: http
+      port: 8990
+      bind_host: localhost
+
+logging:
+  appenders:
+    - type: console
+      time_zone: UTC
+      log_format: "%d{yyyy-MM-dd HH:mm:ss.SSS} [%thread] %-5level %logger{36} - %msg%n"

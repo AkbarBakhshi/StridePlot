@@ -1,7 +1,9 @@
-import type { RouteResult } from '../routing/valhalla-client'
+import type { RouteResult } from '../routing/route-result'
 import type { RouteScore, ElevationProfile } from '../types'
 import { classifySegment } from './surface-classifier'
-import { measureBacktrackRatio } from './loop-quality'
+import { analyzeOverlap } from './loop-quality'
+import { nameRefersTo } from '../road-names'
+import { formatDistance, type DistanceUnit } from '../units'
 
 interface ScoringContext {
   surface_preferences?: {
@@ -15,6 +17,12 @@ interface ScoringContext {
   stay_near_names?: string[]
   lighting_required?: boolean
   elevation?: ElevationProfile
+  /** False for out-and-back and point-to-point routes, where retracing is expected. Default true. */
+  expect_loop?: boolean
+  /** Stops the runner asked for; retracing to reach them isn't doubling back. */
+  detour_points?: Array<{ lat: number; lng: number }>
+  /** Unit for distances in warnings. Default miles. */
+  units?: DistanceUnit
 }
 
 /**
@@ -26,23 +34,40 @@ export function scoreRoute(route: RouteResult, context: ScoringContext): RouteSc
   const failures: string[] = []
 
   const surfaceScore = scoreSurfaceQuality(route, context, warnings, failures)
-  const safetyScore = scoreSafety(route, warnings, failures)
+  const safetyScore = scoreSafety(route, warnings, failures, context.units)
   const preferenceScore = scorePreferenceMatch(route, context, warnings, failures)
   const elevationScore = scoreElevationMatch(context, warnings)
   const continuityScore = scoreContinuity(route, warnings)
 
-  // Penalise any visible retracing: even short spur-out-and-back sections are
-  // undesirable for loop routes because they usually indicate driveway,
-  // cul-de-sac, or dead-end detours.
-  const backtrackRatio = measureBacktrackRatio(route)
-  if (backtrackRatio > 0.05) {
-    failures.push(
-      `Route backtracks ~${Math.round(backtrackRatio * 100)}% of its path — not a true loop`
-    )
-  } else if (backtrackRatio > 0.02) {
-    warnings.push(
-      `Route has some overlapping sections (~${Math.round(backtrackRatio * 100)}%)`
-    )
+  // Mid-route retracing (spurs, dead ends, doubling back) is penalised hard. Sharing a
+  // stretch at the start and end is the acceptable way to overlap: the two passes are
+  // as far apart in the run as possible, so it only matters once it dominates the route.
+  if (context.expect_loop !== false) {
+    const overlap = analyzeOverlap(route, context.detour_points)
+    // A pure out-and-back retraces everything. Only the middle of that counts as "mid-run"
+    // (the ends look like a shared stem), so quote the whole retraced share, not the middle.
+    if (overlap.total_ratio > 0.5) {
+      failures.push(
+        `You run the same roads both ways for ~${Math.round(overlap.total_ratio * 100)}% of this route — more out-and-back than loop`
+      )
+    } else if (overlap.mid_ratio > 0.05) {
+      failures.push(
+        `Route doubles back on itself for ~${Math.round(overlap.mid_ratio * 100)}% of its path mid-run`
+      )
+    } else if (overlap.mid_ratio > 0.02) {
+      warnings.push(
+        `Route has some overlapping sections mid-run (~${Math.round(overlap.mid_ratio * 100)}%)`
+      )
+    }
+
+    const sharedMiles = (overlap.stem_ratio * route.distance) / 2
+    if (overlap.total_ratio <= 0.5 && overlap.stem_ratio > 0.3) {
+      failures.push(
+        `Route starts and ends on the same ${formatDistance(sharedMiles, context.units)} stretch — more out-and-back than loop`
+      )
+    } else if (overlap.total_ratio <= 0.5 && overlap.stem_ratio > 0.15) {
+      warnings.push(`Route starts and ends on the same ${formatDistance(sharedMiles, context.units)} stretch`)
+    }
   }
 
   const overall = Math.round(
@@ -108,7 +133,8 @@ function scoreSurfaceQuality(
 function scoreSafety(
   route: RouteResult,
   warnings: string[],
-  failures: string[]
+  failures: string[],
+  units: DistanceUnit = 'mi'
 ): number {
   let score = 100
   let highwayMiles = 0
@@ -127,9 +153,9 @@ function scoreSafety(
   if (highwayMiles > 0) {
     score -= 40
     const names = [...new Set(highwayNames)].join(', ')
-    warnings.push(`Route includes ${highwayMiles.toFixed(1)} mi on highways${names ? `: ${names}` : ''}`)
+    warnings.push(`Route includes ${formatDistance(highwayMiles, units)} on highways${names ? `: ${names}` : ''}`)
     if (highwayMiles > 0.5) {
-      failures.push(`Route uses ${highwayMiles.toFixed(1)} miles of highway`)
+      failures.push(`Route uses ${formatDistance(highwayMiles, units)} of highway`)
     }
   }
 
@@ -153,9 +179,8 @@ function scorePreferenceMatch(
 
   if (context.avoid_road_names) {
     for (const avoidName of context.avoid_road_names) {
-      const lower = avoidName.toLowerCase()
       for (const segment of route.segments) {
-        if (segment.name.toLowerCase().includes(lower)) {
+        if (nameRefersTo(segment.name, avoidName)) {
           score -= 30
           failures.push(`Route uses ${segment.name}, which you asked to avoid`)
           break
@@ -167,8 +192,7 @@ function scorePreferenceMatch(
   if (context.stay_near_names && context.stay_near_names.length > 0) {
     let found = 0
     for (const nearName of context.stay_near_names) {
-      const lower = nearName.toLowerCase()
-      if (route.segments.some((s) => s.name.toLowerCase().includes(lower))) found++
+      if (route.segments.some((s) => nameRefersTo(s.name, nearName))) found++
     }
     score += (found / context.stay_near_names.length) * 15
     if (found === 0) {
@@ -187,22 +211,26 @@ function scoreElevationMatch(context: ScoringContext, warnings: string[]): numbe
   const lastPoint = context.elevation.points[context.elevation.points.length - 1]
   const totalMiles = lastPoint?.distance_miles || 1
   const gainPerMile = context.elevation.total_gain_ft / totalMiles
+  // ft per mile, or m per km (×0.3048 / 1.609).
+  const rate =
+    context.units === 'km' ? `${Math.round(gainPerMile * 0.1894)} m/km` : `${Math.round(gainPerMile)} ft/mile`
 
   switch (context.elevation_preference) {
     case 'flat':
       if (gainPerMile < 30) return 95
       if (gainPerMile < 60) return 70
-      warnings.push(`Route has ${Math.round(gainPerMile)}ft/mile elevation change (you wanted flat)`)
+      warnings.push(`Route has ${rate} elevation change (you wanted flat)`)
       return 40
 
     case 'rolling':
+    case 'mixed':
       if (gainPerMile >= 30 && gainPerMile <= 80) return 90
       return 60
 
     case 'hilly':
       if (gainPerMile >= 80) return 90
       if (gainPerMile >= 50) return 70
-      warnings.push(`Route is flatter than requested (${Math.round(gainPerMile)}ft/mile)`)
+      warnings.push(`Route is flatter than requested (${rate})`)
       return 50
 
     default:

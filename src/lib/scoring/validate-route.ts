@@ -5,6 +5,8 @@ export interface ValidationResult {
   failures: string[]
   warnings: string[]
   should_retry: boolean
+  /** Every failure is about loop shape (retracing), not about where the route goes. */
+  shape_only: boolean
 }
 
 /**
@@ -24,9 +26,9 @@ export function validateRoute(score: RouteScore): ValidationResult {
   let shouldRetry = false
 
   if (failures.some((f) => f.includes('asked to avoid'))) shouldRetry = true
-  if (failures.some((f) => f.includes('miles of highway'))) shouldRetry = true
+  if (failures.some((f) => / of highway$/.test(f))) shouldRetry = true
   if (failures.some((f) => f.includes('avoided surface types'))) shouldRetry = true
-  if (failures.some((f) => f.includes('backtracks'))) shouldRetry = true
+  if (failures.some(isShapeFailure)) shouldRetry = true
 
   if (score.overall < 30 && !shouldRetry) {
     failures.push(`Route quality score is ${score.overall}/100 — below minimum threshold`)
@@ -37,5 +39,10 @@ export function validateRoute(score: RouteScore): ValidationResult {
     failures,
     warnings,
     should_retry: shouldRetry,
+    shape_only: failures.length > 0 && failures.every(isShapeFailure),
   }
+}
+
+export function isShapeFailure(failure: string): boolean {
+  return failure.includes('doubles back') || failure.includes('more out-and-back than loop')
 }

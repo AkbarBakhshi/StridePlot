@@ -1,6 +1,9 @@
 import { routeToGeoJSON, calculateSurfaceBreakdown } from '../routing/route-to-geojson'
-import type { RouteResult } from '../routing/valhalla-client'
+import type { RouteResult } from '../routing/route-result'
+import { describeAmenities } from '../route-amenities'
+import { describeStops, summarizeStops } from '../route-stops'
 import type { GenerateRouteResponse, ElevationProfile, RouteScore } from '../types'
+import type { DistanceUnit } from '../units'
 
 /**
  * Assemble the final route response from a Valhalla result and metadata.
@@ -13,9 +16,11 @@ export function assembleRouteResponse(
   interpretation?: string,
   elevation?: ElevationProfile,
   score?: RouteScore,
-  surfaceBreakdown?: Record<string, { miles: number; percent: number }>
+  surfaceBreakdown?: Record<string, { miles: number; percent: number }>,
+  unit: DistanceUnit = 'mi'
 ): GenerateRouteResponse {
   const geojson = routeToGeoJSON(route)
+  const stops = route.pois ? summarizeStops(route.pois, route.distance) : undefined
   const finalBreakdown = surfaceBreakdown ?? calculateSurfaceBreakdown(route)
 
   const distanceStr = route.distance.toFixed(1)
@@ -54,6 +59,11 @@ export function assembleRouteResponse(
       summary,
       waypoints_used: waypointsUsed,
       bbox: route.bbox,
+      pois: route.pois,
+      stops,
+      highlights: route.pois
+        ? [...(stops ? [`Stops: ${describeStops(stops, unit)}`] : []), ...describeAmenities(route.pois, unit)]
+        : undefined,
     },
     iterations,
   }

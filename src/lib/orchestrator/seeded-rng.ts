@@ -13,8 +13,8 @@ export function createSeededRandom(seedInput: string | number): () => number {
 }
 
 export function buildRouteSeed(
-  request: Pick<GenerateRouteRequest, 'parsed' | 'start' | 'geocoded_constraints'>,
-  routeKind: 'loop' | 'out_and_back'
+  request: Pick<GenerateRouteRequest, 'parsed' | 'start' | 'geocoded_constraints' | 'variation'>,
+  routeKind: 'loop' | 'out_and_back' | 'point_to_point'
 ): string {
   return stableSerialize({
     route_kind: routeKind,
@@ -24,6 +24,7 @@ export function buildRouteSeed(
       lng: roundNumber(request.start.lng),
     },
     geocoded_constraints: normalizeForSeed(request.geocoded_constraints ?? null),
+    variation: request.variation ?? 0,
   })
 }
 

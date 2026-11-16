@@ -6,6 +6,9 @@ import type {
 } from './types'
 import { decodePolyline } from './decode-polyline'
 import { buildCostingOptions } from './costing-profiles'
+import type { RouteResult, RouteSegment } from './route-result'
+
+export type { RouteResult, RouteSegment }
 
 const VALHALLA_URL = process.env.VALHALLA_URL || 'http://localhost:8002'
 
@@ -38,36 +41,6 @@ export interface RouteRequest {
    * Set to undefined for waypoints that should remain unconstrained.
    */
   waypoint_headings?: (number | undefined)[]
-}
-
-export interface RouteSegment {
-  /** Street or trail name */
-  name: string
-  /** Coordinates for this segment (subset of the full route) as [lat, lng] */
-  coordinates: [number, number][]
-  /** Distance of this segment */
-  distance: number
-  /** Time for this segment in seconds */
-  time_seconds: number
-  /** Whether the surface is rough (from Valhalla's rough_surface flag) */
-  rough_surface: boolean
-  /** The maneuver instruction */
-  instruction: string
-}
-
-export interface RouteResult {
-  /** Decoded coordinates as [lat, lng] pairs */
-  coordinates: [number, number][]
-  /** Total distance in the requested units */
-  distance: number
-  /** Estimated time in seconds */
-  time_seconds: number
-  /** Bounding box [min_lng, min_lat, max_lng, max_lat] */
-  bbox: [number, number, number, number]
-  /** Per-maneuver segments with street names */
-  segments: RouteSegment[]
-  /** The raw Valhalla response (for debugging) */
-  raw_response: ValhallaRouteResponse
 }
 
 function bearingDeg(lat1: number, lng1: number, lat2: number, lng2: number): number {

@@ -5,6 +5,7 @@ import { assembleRouteResponse } from './route-assembler'
 import { getElevationProfile } from '../scoring/elevation'
 import { scoreRoute } from '../scoring/score-route'
 import { classifyRoute } from '../scoring/surface-classifier'
+import { planDistance } from '../distance-plan'
 import type { GenerateRouteRequest, GenerateRouteResponse } from '../types'
 
 const MAX_DISTANCE_ITERATIONS = 8
@@ -27,6 +28,7 @@ export async function generateOutAndBack(
       parsed,
       start,
       geocoded_constraints: constraints,
+      variation: request.variation,
     },
     'out_and_back'
   )
@@ -34,7 +36,7 @@ export async function generateOutAndBack(
   const adjustRandom = createSeededRandom(`${baseSeed}:adjust`)
 
   const distance = parsed.distance as Record<string, unknown> | undefined
-  const targetMiles = extractTargetDistance(distance)
+  const targetMiles = planDistance(distance).targetMiles
   const tolerancePct = (distance?.tolerance_pct as number) ?? 10
 
   // Conservative circuity estimate — roads add ~20-30% over straight-line.
@@ -96,6 +98,7 @@ export async function generateOutAndBack(
     stay_near_names: constraints?.stay_near?.map((p) => p.name),
     lighting_required: lightingRequired,
     elevation,
+    expect_loop: false,
   })
 
   return assembleRouteResponse(
@@ -107,28 +110,4 @@ export async function generateOutAndBack(
     score,
     breakdown
   )
-}
-
-function extractTargetDistance(
-  distance: Record<string, unknown> | undefined
-): number {
-  if (!distance) return 5
-
-  if (typeof distance.min_miles === 'number' && typeof distance.max_miles === 'number') {
-    return (distance.min_miles + distance.max_miles) / 2
-  }
-
-  if (typeof distance.target_miles === 'number') {
-    return distance.target_miles
-  }
-
-  if (typeof distance.value === 'number') {
-    const unit = distance.unit as string | undefined
-    if (unit === 'kilometers' || unit === 'km') return distance.value * 0.621371
-    return distance.value
-  }
-
-  if (typeof distance === 'number') return distance
-
-  return 5
 }

@@ -7,6 +7,7 @@ import { measureBacktrackRatio } from '../scoring/loop-quality'
 import { scoreRoute } from '../scoring/score-route'
 import { validateRoute } from '../scoring/validate-route'
 import { classifyRoute } from '../scoring/surface-classifier'
+import { getOptionDistanceToleranceMiles, planDistance } from '../distance-plan'
 import type {
   GenerateRouteRequest,
   GenerateRouteResponse,
@@ -45,7 +46,7 @@ export async function generateLoop(
   const { parsed, start, geocoded_constraints: constraints, interpretation } = request
 
   const distance = parsed.distance as Record<string, unknown> | undefined
-  const targetDistance = extractTargetDistance(distance)
+  const targetDistance = planDistance(distance).targetMiles
   const tolerancePct = (distance?.tolerance_pct as number) ?? 10
   const optionDistanceToleranceMiles = getOptionDistanceToleranceMiles(targetDistance)
 
@@ -91,6 +92,7 @@ export async function generateLoop(
       parsed,
       start,
       geocoded_constraints: constraints,
+      variation: request.variation,
     },
     'loop'
   )
@@ -269,32 +271,4 @@ export async function generateLoop(
       loop_attempts: loopAttempts,
     },
   }
-}
-
-function extractTargetDistance(
-  distance: Record<string, unknown> | undefined
-): number {
-  if (!distance) return 5
-
-  if (typeof distance.min_miles === 'number' && typeof distance.max_miles === 'number') {
-    return (distance.min_miles + distance.max_miles) / 2
-  }
-
-  if (typeof distance.target_miles === 'number') {
-    return distance.target_miles
-  }
-
-  if (typeof distance.value === 'number') {
-    const unit = distance.unit as string | undefined
-    if (unit === 'kilometers' || unit === 'km') return distance.value * 0.621371
-    return distance.value
-  }
-
-  if (typeof distance === 'number') return distance
-
-  return 5
-}
-
-function getOptionDistanceToleranceMiles(targetDistance: number): number {
-  return Math.max(0.25, Math.min(0.5, targetDistance * 0.05))
 }

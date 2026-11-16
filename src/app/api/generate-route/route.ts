@@ -1,7 +1,9 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { generateLoop } from '@/lib/orchestrator/generate-loop'
 import { generateOutAndBack } from '@/lib/orchestrator/generate-out-and-back'
-import type { GenerateRouteRequest } from '@/lib/types'
+import { generateWithGraphHopper } from '@/lib/orchestrator/graphhopper-route'
+import { isCovered, outsideCoverageMessage } from '@/lib/coverage'
+import type { GenerateRouteRequest, RoutingEngine } from '@/lib/types'
 
 export async function POST(request: NextRequest) {
   let body: GenerateRouteRequest
@@ -26,12 +28,34 @@ export async function POST(request: NextRequest) {
     )
   }
 
+  // Cheaper and clearer than letting the engine fail to snap a point it has no data for.
+  if ((await isCovered(body.start.lat, body.start.lng)) === false) {
+    return NextResponse.json({ success: false, route: null, iterations: 0, error: outsideCoverageMessage() })
+  }
+  if (body.end && (await isCovered(body.end.lat, body.end.lng)) === false) {
+    return NextResponse.json({
+      success: false,
+      route: null,
+      iterations: 0,
+      error: outsideCoverageMessage(body.end.name ? `"${body.end.name}"` : 'That destination'),
+    })
+  }
+
+  const engine: RoutingEngine =
+    body.engine ?? (process.env.ROUTING_ENGINE === 'valhalla' ? 'valhalla' : 'graphhopper')
+
   try {
+    if (engine === 'graphhopper') {
+      return NextResponse.json(await generateWithGraphHopper(body))
+    }
+
+    const startedAt = Date.now()
     const isOutAndBack =
       body.parsed.route_type === 'out_and_back' ||
       (body.parsed.constraints as Record<string, unknown> | undefined)?.out_and_back === true
 
     const result = isOutAndBack ? await generateOutAndBack(body) : await generateLoop(body)
+    result.debug = { ...result.debug, engine: 'valhalla', elapsed_ms: Date.now() - startedAt }
 
     return NextResponse.json(result)
   } catch (error) {

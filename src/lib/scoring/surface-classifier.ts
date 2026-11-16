@@ -1,4 +1,4 @@
-import type { RouteSegment } from '../routing/valhalla-client'
+import type { RouteSegment } from '../routing/route-result'
 import type { SurfaceType } from '../types'
 
 export interface ClassificationResult {
@@ -71,6 +71,10 @@ const RESIDENTIAL_PATTERNS = [
  * and Valhalla's rough_surface flag.
  */
 export function classifySegment(segment: RouteSegment): ClassificationResult {
+  if (segment.surface_type) {
+    return { surface_type: segment.surface_type, confidence: 'high' }
+  }
+
   const name = segment.name || ''
 
   // Valhalla's rough flag is a strong signal for unpaved trails

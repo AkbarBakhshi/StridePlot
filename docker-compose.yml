@@ -1,3 +1,4 @@
+# Region: set OSM_FILE / OSM_REGION_URL in .env (npm run setup-region does this). Defaults to Indiana.
 services:
   valhalla:
     image: ghcr.io/gis-ops/docker-valhalla/valhalla:latest
@@ -8,7 +9,7 @@ services:
       - ./valhalla/custom_files:/custom_files
     environment:
       # Tile building
-      - tile_urls=https://download.geofabrik.de/north-america/us/indiana-latest.osm.pbf
+      - tile_urls=${OSM_REGION_URL:-https://download.geofabrik.de/north-america/us/indiana-latest.osm.pbf}
       - use_tiles_ignore_pbf=True
       - force_rebuild=False
       - force_rebuild_elevation=False
@@ -18,4 +19,27 @@ services:
       - build_time_zones=True
       # Server config
       - server_threads=2
+    restart: unless-stopped
+
+  graphhopper:
+    image: israelhikingmap/graphhopper:11.0
+    container_name: runroute-graphhopper
+    ports:
+      - "8989:8989"
+    environment:
+      - JAVA_OPTS=-Xmx3g -Xms1g
+    volumes:
+      - ./graphhopper:/graphhopper-config:ro
+      - ./graphhopper/data:/data/gh
+      # Reuses the extract Valhalla already downloaded.
+      - ${OSM_FILE:-./valhalla/custom_files/indiana-latest.osm.pbf}:/data/region.osm.pbf:ro
+    command:
+      - -c
+      - /graphhopper-config/config.yml
+      - -i
+      - /data/region.osm.pbf
+      - -o
+      - /data/gh/graph-cache
+      - --host
+      - 0.0.0.0
     restart: unless-stopped

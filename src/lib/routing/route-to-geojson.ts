@@ -1,4 +1,4 @@
-import type { RouteResult, RouteSegment } from './valhalla-client'
+import type { RouteResult, RouteSegment } from './route-result'
 import type { SurfaceType } from '@/lib/types'
 
 /**
@@ -12,6 +12,8 @@ import type { SurfaceType } from '@/lib/types'
  * we use heuristics. Step 5 will enrich this with actual OSM data lookups.
  */
 function classifySegmentSurface(segment: RouteSegment): SurfaceType {
+  if (segment.surface_type) return segment.surface_type
+
   const name = segment.name.toLowerCase()
 
   if (segment.rough_surface) {
