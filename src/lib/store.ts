@@ -1,11 +1,41 @@
-import { create } from 'zustand'
-import type { LiveRoute, ChatMessage } from './types'
+import { create, type StateCreator } from 'zustand'
+import { createJSONStorage, persist } from 'zustand/middleware'
+import type { AvoidedSection, LiveRoute, ChatMessage, ConversationTurn, ParsedRouteRequest } from './types'
 import { parseAndGeocode, generateRoute, reverseGeocode } from './api'
+import { snapshotConversation, type ConversationSnapshot, type SavedRouteRequest } from './chat-history'
+import { useChatHistoryStore } from './chat-history-store'
+import { leadCaveats, routeNotes } from './orchestrator/runner-needs'
+import { planDistance } from './distance-plan'
+import { validPace } from './pace'
+import { describeParsed, describeRemembered } from './parsed-summary'
+import { buildRouteFacts } from './route-facts'
+import { useProfileStore } from './profile-store'
+
+const METERS_PER_MILE = 1609.344
+
+/** The request in flight, so Stop can cancel it. `prompt` is handed back to the input box. */
+let activeRequest: { controller: AbortController; prompt: string | null } | null = null
+
+/** What to tell the runner when a request fails, without the technical detail. */
+function friendlyError(error: unknown): string {
+  const message = error instanceof Error ? error.message : ''
+  if (/failed to fetch|networkerror|load failed/i.test(message)) {
+    return "I couldn't reach the server. Check your connection and try again."
+  }
+  if (/parse|\b5\d\d\b/i.test(message)) return "I couldn't read that request just now. Try again in a moment."
+  return message || 'Something went wrong. Please try again.'
+}
+
+function isAbort(error: unknown): boolean {
+  return error instanceof DOMException && error.name === 'AbortError'
+}
 
 export type LoadingPhase = 'idle' | 'parsing' | 'generating' | 'complete' | 'error'
 
 /** Ordered pipeline stages shown in the chat timeline while a route is being built. */
 export type LoadingPipelineStep = 'parse' | 'start' | 'route'
+
+type LastRouteRequest = SavedRouteRequest
 
 interface AppState {
   currentRoute: LiveRoute | null
@@ -18,219 +48,532 @@ interface AppState {
   /** Short line of detail for the active pipeline stage (shown under the step title). */
   loadingPipelineDetail: string
   routeHistory: LiveRoute[]
+  /** Stable id for the open chat, so follow-ups update one history entry instead of starting another. */
+  conversationId: string
   messages: ChatMessage[]
   homeLat: number | null
   homeLng: number | null
-  defaultPace: number
-  preferredUnits: 'miles' | 'km'
-  lastParsed: Record<string, unknown> | null
+  /** Centre of the map, used to look for named places before the runner's location is known. */
+  mapCenter: { lat: number; lng: number } | null
+  /** Parsed parameters behind the route currently on the map. */
+  lastParsed: ParsedRouteRequest | null
+  /** Start and geocoded constraints behind the route on the map, for re-routing without the parser. */
+  lastRequest: LastRouteRequest | null
+  /** Bumped on "show me a different one" so the same parameters produce a new route shape. */
+  routeVariation: number
+  /** Sections picked on the map to stay off; applied to every route until removed. */
+  avoidedSections: AvoidedSection[]
+  /** A start picked on the map; used whenever the request doesn't name one. */
+  pinnedStart: { lat: number; lng: number } | null
+  /** The point on the route under the cursor on the elevation chart. */
+  hoverPoint: { lat: number; lng: number } | null
 
   submitPrompt: (prompt: string) => Promise<void>
+  /** Stop the request in flight and hand the prompt back for editing. */
+  cancelRequest: () => void
+  /** An assistant message outside the prompt flow, e.g. after importing runs. */
+  postNote: (content: string) => void
+  avoidSection: (section: AvoidedSection) => Promise<void>
+  removeAvoidedSection: (id: string) => void
+  resetConversation: () => void
+  /** Put a saved conversation back on screen. */
+  openConversation: (conversation: ConversationSnapshot) => void
+  /** Drop a saved conversation. The open one is replaced with a blank chat. */
+  deleteConversation: (id: string) => void
   clearRoute: () => void
   selectRoute: (routeId: string) => void
   loadSharedRoute: (route: LiveRoute) => void
   prefillPrompt: (prompt: string) => void
   clearDraftPrompt: () => void
   setHome: (lat: number, lng: number) => void
+  setMapCenter: (center: { lat: number; lng: number }) => void
+  setPinnedStart: (start: { lat: number; lng: number } | null) => void
+  setHoverPoint: (point: { lat: number; lng: number } | null) => void
 }
 
 function makeId(): string {
   return Math.random().toString(36).slice(2, 10)
 }
 
-export const useAppStore = create<AppState>((set, get) => ({
-  currentRoute: null,
-  routeAlternatives: [],
-  draftPrompt: null,
-  promptFocusToken: 0,
-  loadingPhase: 'idle',
-  loadingPipelineStep: null,
-  loadingPipelineDetail: '',
-  routeHistory: [],
-  messages: [],
-  homeLat: null,
-  homeLng: null,
-  defaultPace: 9,
-  preferredUnits: 'miles',
-  lastParsed: null,
+/** Fields a conversation owns. A new or deleted chat starts from here; the pin stays. */
+function blankConversation() {
+  return {
+    messages: [] as ChatMessage[],
+    currentRoute: null,
+    routeAlternatives: [] as LiveRoute[],
+    lastParsed: null,
+    lastRequest: null,
+    routeVariation: 0,
+    avoidedSections: [] as AvoidedSection[],
+    draftPrompt: null,
+    hoverPoint: null,
+    loadingPhase: 'idle' as const,
+    loadingPipelineStep: null,
+    loadingPipelineDetail: '',
+  }
+}
 
-  submitPrompt: async (prompt: string) => {
-    const { homeLat, homeLng, messages } = get()
+function settledConversation(hasRoute: boolean) {
+  return {
+    draftPrompt: null,
+    hoverPoint: null,
+    loadingPhase: (hasRoute ? 'complete' : 'idle') as LoadingPhase,
+    loadingPipelineStep: null,
+    loadingPipelineDetail: '',
+  }
+}
 
-    const userMsg: ChatMessage = {
-      id: makeId(),
-      role: 'user',
-      content: prompt,
-      timestamp: new Date(),
+function describeFailedGeocodes(failed: Array<{ raw_text: string }>): string {
+  if (failed.length === 0) return ''
+  const names = failed.map((f) => `"${f.raw_text}"`).join(', ')
+  return ` Note: I couldn't find ${names} on the map, so ${failed.length === 1 ? 'it was' : 'they were'} ignored.`
+}
+
+const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (set, get) => {
+  const failWith = (content: string) =>
+    set((s) => ({
+      messages: [
+        ...s.messages.filter((m) => !m.isTyping),
+        { id: makeId(), role: 'assistant', content, timestamp: Date.now(), type: 'error' },
+      ],
+      loadingPhase: 'error',
+      loadingPipelineStep: null,
+      loadingPipelineDetail: '',
+    }))
+
+  /** Generate with the runner's map edits applied, then show the result in the chat. */
+  const generateAndPresent = async (options: {
+    parsed: ParsedRouteRequest
+    request: LastRouteRequest
+    variation: number
+    signal: AbortSignal
+    messagePrefix?: string
+    messageSuffix?: string
+  }) => {
+    const { parsed, request, variation, signal, messagePrefix = '', messageSuffix = '' } = options
+    const reachMiles = planDistance(parsed.distance).maxMiles
+    const familiarCells = useProfileStore
+      .getState()
+      .familiarCellsNear(request.start, (reachMiles * 0.6 + 1) * METERS_PER_MILE)
+    const routeResult = await generateRoute(
+      parsed,
+      request.start,
+      request.geocoded_constraints,
+      request.interpretation,
+      variation,
+      {
+        avoid_lines: get().avoidedSections,
+        familiar_cells: familiarCells.length > 0 ? familiarCells : undefined,
+        end: request.end ?? undefined,
+        pace_minutes_per_mile: useProfileStore.getState().pace,
+        units: useProfileStore.getState().units,
+      },
+      signal
+    )
+    signal.throwIfAborted()
+
+    if (!routeResult.success || !routeResult.route) {
+      failWith(routeResult.error ?? 'Could not generate a route. Try a different location or distance.')
+      return
     }
-    const typingMsg: ChatMessage = {
+
+    const route = routeResult.route
+    const routeOptions = [route, ...(routeResult.alternatives ?? [])]
+    const failures = route.score?.failures ?? []
+    const warnings = route.score?.warnings ?? []
+    const caveats = leadCaveats(failures, warnings)
+    const moreNotes = routeNotes(failures, warnings).length - caveats.length
+    const caveatNote =
+      caveats.length > 0
+        ? ` ${caveats.length > 1 ? 'Caveats' : 'Caveat'}: ${caveats.join('; ')}.${moreNotes > 0 ? ` (${moreNotes} more on the route card.)` : ''}`
+        : ''
+    const requestNote = routeResult.notes?.length ? ` ${routeResult.notes.join(' ')}` : ''
+    const alternativesNote = routeOptions.length > 1 ? ` Review ${routeOptions.length} route options below.` : ''
+    const assistantMsg: ChatMessage = {
       id: makeId(),
       role: 'assistant',
-      content: '',
-      timestamp: new Date(),
-      isTyping: true,
+      content: messagePrefix + route.summary + requestNote + caveatNote + alternativesNote + messageSuffix,
+      timestamp: Date.now(),
+      routeId: route.id,
+      routeFacts: buildRouteFacts(route, request.start_name),
+      understood: describeParsed(parsed, useProfileStore.getState().units),
     }
 
     set((s) => ({
-      messages: [...s.messages, userMsg, typingMsg],
-      loadingPhase: 'parsing',
-      loadingPipelineStep: 'parse',
-      loadingPipelineDetail: 'Reading your request and geocoding places on the map…',
+      currentRoute: route,
+      routeAlternatives: routeOptions,
+      lastParsed: parsed,
+      lastRequest: request,
+      routeVariation: variation,
+      loadingPhase: 'complete',
+      loadingPipelineStep: null,
+      loadingPipelineDetail: '',
+      routeHistory: [...s.routeHistory, route],
+      messages: [...s.messages.filter((m) => !m.isTyping), assistantMsg],
     }))
+  }
 
-    const history = messages
-      .filter((m) => !m.isTyping)
-      .map((m) => ({
-        role: m.role as 'user' | 'assistant',
-        content: typeof m.content === 'string' ? m.content : m.content != null ? String(m.content) : '',
+  return {
+    currentRoute: null,
+    routeAlternatives: [],
+    draftPrompt: null,
+    promptFocusToken: 0,
+    loadingPhase: 'idle',
+    loadingPipelineStep: null,
+    loadingPipelineDetail: '',
+    routeHistory: [],
+    conversationId: makeId(),
+    messages: [],
+    homeLat: null,
+    homeLng: null,
+    mapCenter: null,
+    lastParsed: null,
+    lastRequest: null,
+    routeVariation: 0,
+    avoidedSections: [],
+    pinnedStart: null,
+    hoverPoint: null,
+
+    postNote: (content) =>
+      set((s) => ({
+        messages: [...s.messages, { id: makeId(), role: 'assistant', content, timestamp: Date.now() }],
+      })),
+
+    avoidSection: async (section) => {
+      const { lastParsed, lastRequest, routeVariation, loadingPhase } = get()
+      if (loadingPhase === 'parsing' || loadingPhase === 'generating') return
+      set((s) => ({ avoidedSections: [...s.avoidedSections, section] }))
+      if (!lastParsed || !lastRequest) return
+
+      set((s) => ({
+        messages: [
+          ...s.messages,
+          { id: makeId(), role: 'user', content: `Avoid ${section.name} (marked on the map)`, timestamp: Date.now() },
+          { id: makeId(), role: 'assistant', content: '', timestamp: Date.now(), isTyping: true },
+        ],
+        loadingPhase: 'generating',
+        loadingPipelineStep: 'route',
+        loadingPipelineDetail: `Re-routing around ${section.name}…`,
       }))
+      const controller = new AbortController()
+      activeRequest = { controller, prompt: null }
+      try {
+        await generateAndPresent({
+          parsed: lastParsed,
+          request: lastRequest,
+          variation: routeVariation,
+          signal: controller.signal,
+        })
+      } catch (error) {
+        if (isAbort(error)) return
+        failWith(friendlyError(error))
+      } finally {
+        if (activeRequest?.controller === controller) activeRequest = null
+      }
+    },
 
-    const userLocation =
-      homeLat !== null && homeLng !== null ? { lat: homeLat, lng: homeLng } : undefined
-
-    try {
-      const { parsed, interpretation, is_route_request, geocoded } = await parseAndGeocode(
-        prompt,
-        history,
-        userLocation
-      )
-
-      set({ lastParsed: parsed })
-
-      // Conversational follow-up — no route generation needed
-      if (!is_route_request) {
-        const replyMsg: ChatMessage = {
-          id: makeId(),
-          role: 'assistant',
-          content: interpretation,
-          timestamp: new Date(),
-        }
-        set((s) => ({
-          messages: [...s.messages.filter((m) => !m.isTyping), replyMsg],
-          loadingPhase: 'complete',
+    cancelRequest: () => {
+      if (!activeRequest) return
+      const { controller, prompt } = activeRequest
+      activeRequest = null
+      controller.abort()
+      set((s) => {
+        const messages = s.messages.filter((m) => !m.isTyping)
+        // Take back the message that started the request; its prompt returns to the input box.
+        if (messages[messages.length - 1]?.role === 'user') messages.pop()
+        return {
+          messages,
+          draftPrompt: prompt ?? s.draftPrompt,
+          promptFocusToken: s.promptFocusToken + 1,
+          loadingPhase: 'idle',
           loadingPipelineStep: null,
           loadingPipelineDetail: '',
+        }
+      })
+    },
+
+    removeAvoidedSection: (id) =>
+      set((s) => ({ avoidedSections: s.avoidedSections.filter((section) => section.id !== id) })),
+
+    submitPrompt: async (prompt: string) => {
+      const { homeLat, homeLng, messages, currentRoute, lastParsed, routeVariation, loadingPhase } = get()
+      if (loadingPhase === 'parsing' || loadingPhase === 'generating') return
+      const controller = new AbortController()
+      const { signal } = controller
+      activeRequest = { controller, prompt }
+
+      const userMsg: ChatMessage = {
+        id: makeId(),
+        role: 'user',
+        content: prompt,
+        timestamp: Date.now(),
+      }
+      const typingMsg: ChatMessage = {
+        id: makeId(),
+        role: 'assistant',
+        content: '',
+        timestamp: Date.now(),
+        isTyping: true,
+      }
+
+      set((s) => ({
+        messages: [...s.messages, userMsg, typingMsg],
+        loadingPhase: 'parsing',
+        loadingPipelineStep: 'parse',
+        loadingPipelineDetail: 'Reading your request and geocoding places on the map…',
+      }))
+
+      const history: ConversationTurn[] = messages
+        .filter((m) => !m.isTyping)
+        .map((m) => ({
+          role: m.role,
+          content: typeof m.content === 'string' ? m.content : m.content != null ? String(m.content) : '',
+          route: m.routeFacts,
         }))
-        return
-      }
 
-      // Resolve start location: geocoded → home → geolocation
-      let start = geocoded.start as { lat: number; lng: number } | null
-      const startLocationType = (parsed.start_location as Record<string, unknown> | undefined)?.type
-      // Will hold the human-readable start name shown to the user
-      let startDisplayName: string | null = geocoded.start?.display_name ?? null
+      const userLocation =
+        homeLat !== null && homeLng !== null ? { lat: homeLat, lng: homeLng } : undefined
 
-      // Persist geocoded start so follow-up prompts don't re-trigger geolocation
-      if (start && homeLat === null && homeLng === null) {
-        set({ homeLat: start.lat, homeLng: start.lng })
-      }
+      const lastStartName =
+        [...messages].reverse().find((m) => m.routeFacts)?.routeFacts?.start_name ?? null
 
-      if (!start) {
-        if (homeLat !== null && homeLng !== null) {
-          start = { lat: homeLat, lng: homeLng }
-          set({
-            loadingPhase: 'generating',
-            loadingPipelineStep: 'route',
-            loadingPipelineDetail: 'Routing with Valhalla and scoring surfaces…',
-          })
-        } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
-          // Check whether the browser will show a permission dialog or use a cached grant.
-          // Either way, show an in-app message so the user knows location is being accessed.
-          let permissionState: PermissionState = 'prompt'
-          try {
-            const status = await navigator.permissions.query({ name: 'geolocation' })
-            permissionState = status.state
-          } catch {
-            // permissions API not supported — proceed as if 'prompt'
+      try {
+        const profile = useProfileStore.getState()
+        const { parsed, interpretation, is_route_request, wants_different_route, remember_preferences, geocoded } =
+          await parseAndGeocode(
+            prompt,
+            history,
+            userLocation,
+            {
+              previous_request: currentRoute ? lastParsed : null,
+              current_route: currentRoute ? buildRouteFacts(currentRoute, lastStartName) : null,
+              standing_preferences: profile.standingPreferences,
+              pace_minutes_per_mile: profile.pace,
+              units: profile.units,
+              home_location: profile.home,
+              proximity: get().pinnedStart ?? get().mapCenter,
+            },
+            signal
+          )
+        signal.throwIfAborted()
+        if (remember_preferences) profile.updatePreferences(remember_preferences)
+        // A pace given in passing is the runner's pace until they give another.
+        const statedPace = validPace(parsed.pace_minutes_per_mile)
+        if (statedPace) profile.setPace(statedPace)
+
+        // Conversational follow-up — no route generation needed
+        if (!is_route_request) {
+          const replyMsg: ChatMessage = {
+            id: makeId(),
+            role: 'assistant',
+            content: interpretation,
+            timestamp: Date.now(),
           }
+          set((s) => ({
+            messages: [...s.messages.filter((m) => !m.isTyping), replyMsg],
+            loadingPhase: 'complete',
+            loadingPipelineStep: null,
+            loadingPipelineDetail: '',
+          }))
+          return
+        }
 
-          if (permissionState === 'denied') {
-            const errMsg: ChatMessage = {
-              id: makeId(),
-              role: 'assistant',
-              content:
-                "Location access is blocked in your browser. Please enable it in your browser settings, or include a specific address in your request (e.g., 'starting from 123 Main St, Zionsville').",
-              timestamp: new Date(),
-              type: 'error',
-            }
-            set((s) => ({
-              messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
-              loadingPhase: 'error',
-              loadingPipelineStep: null,
-              loadingPipelineDetail: '',
-            }))
-            return
+        if (geocoded.coverage_error) {
+          failWith(geocoded.coverage_error)
+          return
+        }
+
+        // Resolve start location: geocoded → home → geolocation
+        let start = geocoded.start as { lat: number; lng: number } | null
+        const startLocationType = parsed.start_location?.type
+        // Will hold the human-readable start name shown to the user
+        let startDisplayName: string | null = geocoded.start?.display_name ?? null
+
+        const namedStart = parsed.start_location?.address ?? parsed.start_location?.place_name
+        if (!start && startLocationType !== 'current' && namedStart) {
+          // Never swap a start the runner named for their own location.
+          const errMsg: ChatMessage = {
+            id: makeId(),
+            role: 'assistant',
+            content: `I couldn't find "${namedStart}" on the map. Try a fuller address or a nearby park, or say "from here" to start where you are.`,
+            timestamp: Date.now(),
+            type: 'error',
           }
+          set((s) => ({
+            messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
+            loadingPhase: 'error',
+            loadingPipelineStep: null,
+            loadingPipelineDetail: '',
+          }))
+          return
+        }
 
-          const locationMsg =
-            permissionState === 'granted'
-              ? 'Using your saved location permission — detecting coordinates...'
-              : 'Requesting your location — please allow access in the browser prompt...'
-          set({
-            loadingPhase: 'generating',
-            loadingPipelineStep: 'start',
-            loadingPipelineDetail: locationMsg,
-          })
+        // A pin dropped on the map is where "from here" means.
+        const { pinnedStart } = get()
+        if (!start && pinnedStart) {
+          start = pinnedStart
+          startDisplayName = 'the pin you dropped'
+        }
 
-          try {
-            const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
-              navigator.geolocation.getCurrentPosition(resolve, reject, {
-                timeout: 10000,
-                enableHighAccuracy: true,
-              })
-            })
-            start = { lat: pos.coords.latitude, lng: pos.coords.longitude }
-            set({ homeLat: pos.coords.latitude, homeLng: pos.coords.longitude })
-            // Reverse geocode so the user can see and verify what location was detected
-            const placeName = await reverseGeocode(pos.coords.latitude, pos.coords.longitude)
-            startDisplayName = placeName
+        if (!start) {
+          if (homeLat !== null && homeLng !== null) {
+            start = { lat: homeLat, lng: homeLng }
             set({
+              loadingPhase: 'generating',
               loadingPipelineStep: 'route',
-              loadingPipelineDetail: `Building route from ${placeName}…`,
+              loadingPipelineDetail: 'Finding paths and scoring surfaces…',
             })
-          } catch {
-            const hint =
-              startLocationType === 'current'
-                ? "I couldn't access your location — try enabling location services, or include a specific address in your request (e.g., 'starting from 123 Main St, Zionsville')."
-                : "I couldn't determine a start location. Please include an address or neighborhood in your request."
-            const errMsg: ChatMessage = {
-              id: makeId(),
-              role: 'assistant',
-              content: hint,
-              timestamp: new Date(),
-              type: 'error',
+          } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
+            // Check whether the browser will show a permission dialog or use a cached grant.
+            // Either way, show an in-app message so the user knows location is being accessed.
+            let permissionState: PermissionState = 'prompt'
+            try {
+              const status = await navigator.permissions.query({ name: 'geolocation' })
+              permissionState = status.state
+            } catch {
+              // permissions API not supported — proceed as if 'prompt'
             }
-            set((s) => ({
-              messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
-              loadingPhase: 'error',
-              loadingPipelineStep: null,
-              loadingPipelineDetail: '',
-            }))
-            return
+            signal.throwIfAborted()
+
+            if (permissionState === 'denied') {
+              const errMsg: ChatMessage = {
+                id: makeId(),
+                role: 'assistant',
+                content:
+                  "Location access is blocked in your browser. Please enable it in your browser settings, or include a specific address in your request (e.g., 'starting from 123 Main St, Zionsville').",
+                timestamp: Date.now(),
+                type: 'error',
+              }
+              set((s) => ({
+                messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
+                loadingPhase: 'error',
+                loadingPipelineStep: null,
+                loadingPipelineDetail: '',
+              }))
+              return
+            }
+
+            const locationMsg =
+              permissionState === 'granted'
+                ? 'Using your saved location permission — detecting coordinates...'
+                : 'Requesting your location — please allow access in the browser prompt...'
+            set({
+              loadingPhase: 'generating',
+              loadingPipelineStep: 'start',
+              loadingPipelineDetail: locationMsg,
+            })
+
+            try {
+              const pos = await new Promise<GeolocationPosition>((resolve, reject) => {
+                navigator.geolocation.getCurrentPosition(resolve, reject, {
+                  timeout: 10000,
+                  enableHighAccuracy: true,
+                })
+              })
+              start = { lat: pos.coords.latitude, lng: pos.coords.longitude }
+              set({ homeLat: pos.coords.latitude, homeLng: pos.coords.longitude })
+              if (signal.aborted) return
+              // Reverse geocode so the user can see and verify what location was detected
+              const placeName = await reverseGeocode(pos.coords.latitude, pos.coords.longitude)
+              if (signal.aborted) return
+              startDisplayName = placeName
+              set({
+                loadingPipelineStep: 'route',
+                loadingPipelineDetail: `Building route from ${placeName}…`,
+              })
+            } catch {
+              if (signal.aborted) return
+              const hint =
+                startLocationType === 'current' || startLocationType === 'home'
+                  ? "I couldn't access your location — try enabling location services, or include a specific address in your request (e.g., 'starting from 123 Main St, Zionsville')."
+                  : "I couldn't determine a start location. Please include an address or neighborhood in your request."
+              const errMsg: ChatMessage = {
+                id: makeId(),
+                role: 'assistant',
+                content: hint,
+                timestamp: Date.now(),
+                type: 'error',
+              }
+              set((s) => ({
+                messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
+                loadingPhase: 'error',
+                loadingPipelineStep: null,
+                loadingPipelineDetail: '',
+              }))
+              return
+            }
+          } else {
+            set({
+              loadingPhase: 'generating',
+              loadingPipelineStep: 'route',
+              loadingPipelineDetail: 'Finding paths and scoring surfaces…',
+            })
           }
         } else {
           set({
             loadingPhase: 'generating',
             loadingPipelineStep: 'route',
-            loadingPipelineDetail: 'Routing with Valhalla and scoring surfaces…',
+            loadingPipelineDetail: 'Finding paths and scoring surfaces…',
           })
         }
-      } else {
-        set({
-          loadingPhase: 'generating',
-          loadingPipelineStep: 'route',
-          loadingPipelineDetail: 'Routing with Valhalla and scoring surfaces…',
+
+        if (!start) {
+          const errMsg: ChatMessage = {
+            id: makeId(),
+            role: 'assistant',
+            content:
+              "I couldn't determine a start location. Please include an address or neighborhood in your request, or enable location services.",
+            timestamp: Date.now(),
+            type: 'error',
+          }
+          set((s) => ({
+            messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
+            loadingPhase: 'error',
+            loadingPipelineStep: null,
+            loadingPipelineDetail: '',
+          }))
+          return
+        }
+
+        // Prepend the detected start location so the user can see and correct it if wrong
+        const approximateStart = geocoded.start?.confidence === 'low' ? geocoded.start : null
+        const locationPrefix = approximateStart
+          ? `I couldn't find "${approximateStart.raw_query}" exactly, so I started near ${approximateStart.display_name} — share an address if that's not right. `
+          : startDisplayName
+            ? `Starting near ${startDisplayName}. `
+            : ''
+
+        await generateAndPresent({
+          parsed,
+          request: {
+            start,
+            start_name: startDisplayName,
+            geocoded_constraints: geocoded.geocoded_constraints,
+            interpretation,
+            end: geocoded.end
+              ? { lat: geocoded.end.lat, lng: geocoded.end.lng, name: geocoded.end.display_name }
+              : null,
+          },
+          variation: wants_different_route ? routeVariation + 1 : 0,
+          signal,
+          messagePrefix: locationPrefix,
+          messageSuffix:
+            describeRemembered(remember_preferences) +
+            (startLocationType === 'home' && !profile.home
+              ? ' You haven\'t saved a home yet, so I started from where you are — set one in settings to use "from home".'
+              : '') +
+            describeFailedGeocodes(geocoded.failed_geocodes),
         })
-      }
-
-      if (!start) {
+      } catch (error) {
+        // Stopped by the runner: cancelRequest has already tidied up.
+        if (isAbort(error)) return
         const errMsg: ChatMessage = {
           id: makeId(),
           role: 'assistant',
-          content:
-            "I couldn't determine a start location. Please include an address or neighborhood in your request, or enable location services.",
-          timestamp: new Date(),
+          content: friendlyError(error),
+          timestamp: Date.now(),
           type: 'error',
+          retryPrompt: prompt,
         }
         set((s) => ({
           messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
@@ -238,113 +581,149 @@ export const useAppStore = create<AppState>((set, get) => ({
           loadingPipelineStep: null,
           loadingPipelineDetail: '',
         }))
-        return
+      } finally {
+        if (activeRequest?.controller === controller) activeRequest = null
       }
+    },
 
-      const routeResult = await generateRoute(
-        parsed,
-        start,
-        geocoded.geocoded_constraints,
-        interpretation
-      )
+    resetConversation: () => {
+      activeRequest?.controller.abort()
+      activeRequest = null
+      // The chat being left is already in history; don't replace it with this blank one.
+      if (!snapshotConversation(get())) return
+      archiveOpenConversation()
+      set({ conversationId: makeId(), ...blankConversation() })
+    },
 
-      if (!routeResult.success || !routeResult.route) {
-        const errMsg: ChatMessage = {
-          id: makeId(),
-          role: 'assistant',
-          content:
-            routeResult.error ??
-            'Could not generate a route. Try a different location or distance.',
-          timestamp: new Date(),
-          type: 'error',
-        }
-        set((s) => ({
-          messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
-          loadingPhase: 'error',
-          loadingPipelineStep: null,
-          loadingPipelineDetail: '',
-        }))
-        return
+    openConversation: (conversation) => {
+      if (conversation.id === get().conversationId) return
+      activeRequest?.controller.abort()
+      activeRequest = null
+      archiveOpenConversation()
+      set({
+        conversationId: conversation.id,
+        messages: conversation.messages,
+        currentRoute: conversation.currentRoute,
+        routeAlternatives: conversation.routeAlternatives,
+        lastParsed: conversation.lastParsed,
+        lastRequest: conversation.lastRequest,
+        routeVariation: conversation.routeVariation,
+        avoidedSections: conversation.avoidedSections,
+        ...settledConversation(conversation.currentRoute != null),
+      })
+    },
+
+    deleteConversation: (id) => {
+      discardPendingConversation(id)
+      if (get().conversationId === id) {
+        activeRequest?.controller.abort()
+        activeRequest = null
+        set({ conversationId: makeId(), ...blankConversation() })
       }
+      useChatHistoryStore.getState().remove(id)
+    },
 
-      const route = routeResult.route
-      const routeOptions = [route, ...(routeResult.alternatives ?? [])]
-      // Prepend the detected start location so the user can see and correct it if wrong
-      const locationPrefix = startDisplayName
-        ? `Starting near ${startDisplayName}. `
-        : ''
-      const caveat =
-        route.score?.failures?.[0] ??
-        route.score?.warnings?.[0] ??
-        null
-      const alternativesNote =
-        routeOptions.length > 1
-          ? ` Review ${routeOptions.length} route options below.`
-          : ''
-      const assistantMsg: ChatMessage = {
-        id: makeId(),
-        role: 'assistant',
-        content:
-          locationPrefix +
-          route.summary +
-          (caveat ? ` Caveat: ${caveat}.` : '') +
-          alternativesNote,
-        timestamp: new Date(),
-        routeId: route.id,
-      }
+    clearRoute: () => set({ currentRoute: null, routeAlternatives: [] }),
 
-      set((s) => ({
+    selectRoute: (routeId) =>
+      set((s) => {
+        const selected = s.routeAlternatives.find((route) => route.id === routeId) ?? null
+        return selected ? { currentRoute: selected } : {}
+      }),
+
+    loadSharedRoute: (route) =>
+      set({
         currentRoute: route,
-        routeAlternatives: routeOptions,
+        routeAlternatives: [route],
+        lastParsed: null,
+        lastRequest: null,
+        routeVariation: 0,
         loadingPhase: 'complete',
         loadingPipelineStep: null,
         loadingPipelineDetail: '',
-        routeHistory: [...s.routeHistory, route],
-        messages: [...s.messages.filter((m) => !m.isTyping), assistantMsg],
-      }))
-    } catch (error) {
-      const message =
-        error instanceof Error ? error.message : 'Something went wrong. Please try again.'
-      const errMsg: ChatMessage = {
-        id: makeId(),
-        role: 'assistant',
-        content: message,
-        timestamp: new Date(),
-        type: 'error',
-      }
+      }),
+
+    prefillPrompt: (prompt) =>
       set((s) => ({
-        messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
-        loadingPhase: 'error',
-        loadingPipelineStep: null,
-        loadingPipelineDetail: '',
-      }))
-    }
-  },
+        draftPrompt: prompt,
+        promptFocusToken: s.promptFocusToken + 1,
+      })),
 
-  clearRoute: () => set({ currentRoute: null, routeAlternatives: [] }),
+    clearDraftPrompt: () => set({ draftPrompt: null }),
 
-  selectRoute: (routeId) =>
-    set((s) => {
-      const selected = s.routeAlternatives.find((route) => route.id === routeId) ?? null
-      return selected ? { currentRoute: selected } : {}
+    setHome: (lat, lng) => set({ homeLat: lat, homeLng: lng }),
+
+    setMapCenter: (center) => set({ mapCenter: center }),
+
+    setPinnedStart: (start) => set({ pinnedStart: start }),
+
+    setHoverPoint: (point) => set({ hoverPoint: point }),
+  }
+}
+
+export const useAppStore = create<AppState>()(
+  persist(createAppState, {
+    name: 'runner-route-session',
+    version: 1,
+    storage: createJSONStorage(() => localStorage),
+    // Rehydrated from AppShell after mount so the server render and first client render match.
+    skipHydration: true,
+    partialize: (s) => ({
+      conversationId: s.conversationId,
+      messages: s.messages.filter((m) => !m.isTyping),
+      currentRoute: s.currentRoute,
+      routeAlternatives: s.routeAlternatives,
+      lastParsed: s.lastParsed,
+      lastRequest: s.lastRequest,
+      routeVariation: s.routeVariation,
+      avoidedSections: s.avoidedSections,
+      pinnedStart: s.pinnedStart,
     }),
+  })
+)
 
-  loadSharedRoute: (route) =>
-    set({
-      currentRoute: route,
-      routeAlternatives: [route],
-      loadingPhase: 'complete',
-      loadingPipelineStep: null,
-      loadingPipelineDetail: '',
-    }),
+/**
+ * History is rehydrated separately. Until AppShell finishes that, keep the latest snapshot
+ * aside so a fast "new conversation" can't be overwritten by the empty in-memory list.
+ */
+let historyReady = false
+let pendingSnapshot: ConversationSnapshot | null = null
 
-  prefillPrompt: (prompt) =>
-    set((s) => ({
-      draftPrompt: prompt,
-      promptFocusToken: s.promptFocusToken + 1,
-    })),
+function discardPendingConversation(id: string) {
+  if (pendingSnapshot?.id === id) pendingSnapshot = null
+}
 
-  clearDraftPrompt: () => set({ draftPrompt: null }),
+function archiveConversationState(state: OpenConversationState): void {
+  const snapshot = snapshotConversation(state)
+  if (!snapshot) return
+  if (!historyReady) {
+    pendingSnapshot = snapshot
+    return
+  }
+  useChatHistoryStore.getState().upsert(snapshot)
+}
 
-  setHome: (lat, lng) => set({ homeLat: lat, homeLng: lng }),
-}))
+function archiveOpenConversation(): void {
+  archiveConversationState(useAppStore.getState())
+}
+
+type OpenConversationState = Parameters<typeof snapshotConversation>[0]
+
+/** Call once the chat-history store has rehydrated. */
+export function enableChatHistory(): void {
+  historyReady = true
+  const pending = pendingSnapshot
+  pendingSnapshot = null
+  // A new chat started before hydration: the one it replaced is no longer on screen.
+  if (pending && pending.id !== useAppStore.getState().conversationId) {
+    useChatHistoryStore.getState().upsert(pending)
+  }
+  const { conversationId } = useAppStore.getState()
+  // Persist the id for sessions saved before history existed, so a reload updates one entry.
+  if (conversationId) useAppStore.setState({ conversationId })
+  archiveOpenConversation()
+}
+
+useAppStore.subscribe((state) => {
+  archiveConversationState(state)
+})

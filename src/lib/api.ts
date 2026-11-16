@@ -1,4 +1,14 @@
-import type { GenerateRouteResponse, GeocodedLocation, LiveRoute } from './types'
+import type {
+  ConversationTurn,
+  GenerateRouteRequest,
+  GenerateRouteResponse,
+  GeocodedLocation,
+  LiveRoute,
+  ParsedRouteRequest,
+  PreferenceUpdate,
+  RouteFacts,
+  StandingPreferences,
+} from './types'
 
 /**
  * Reverse-geocode a lat/lng to a human-readable place name using Mapbox.
@@ -20,33 +30,52 @@ export async function reverseGeocode(lat: number, lng: number): Promise<string> 
 }
 
 export interface ParseGeocodeResult {
-  parsed: Record<string, unknown>
+  parsed: ParsedRouteRequest
   interpretation: string
   is_route_request: boolean
+  wants_different_route: boolean
+  remember_preferences: PreferenceUpdate | null
   geocoded: {
     start: GeocodedLocation | null
-    geocoded_constraints: {
-      include_places: Array<{ name: string; location: { lat: number; lng: number } }>
-      avoid_places: Array<{ name: string; location: { lat: number; lng: number } }>
-      avoid_roads: Array<{ name: string; bbox: [number, number, number, number] }>
-      stay_near: Array<{ name: string; location: { lat: number; lng: number } }>
-    }
+    end?: GeocodedLocation | null
+    geocoded_constraints: Required<NonNullable<GenerateRouteRequest['geocoded_constraints']>>
     failed_geocodes: Array<{ raw_text: string; reason: string }>
+    /** The start is outside the map; nothing else was looked up. */
+    coverage_error?: string
   }
 }
 
 export async function parseAndGeocode(
   prompt: string,
-  conversationHistory: Array<{ role: 'user' | 'assistant'; content: string }>,
-  userLocation?: { lat: number; lng: number }
+  conversationHistory: ConversationTurn[],
+  userLocation?: { lat: number; lng: number },
+  routeContext?: {
+    previous_request: ParsedRouteRequest | null
+    current_route: RouteFacts | null
+    standing_preferences?: StandingPreferences | null
+    pace_minutes_per_mile?: number | null
+    units?: 'mi' | 'km'
+    home_location?: { lat: number; lng: number; name?: string } | null
+    proximity?: { lat: number; lng: number } | null
+  },
+  signal?: AbortSignal
 ): Promise<ParseGeocodeResult> {
   const res = await fetch('/api/parse-prompt?geocode=true', {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
       prompt,
       conversation_history: conversationHistory,
       user_location: userLocation,
+      previous_request: routeContext?.previous_request ?? null,
+      current_route: routeContext?.current_route ?? null,
+      standing_preferences: routeContext?.standing_preferences ?? null,
+      now: new Date().toString(),
+      pace_minutes_per_mile: routeContext?.pace_minutes_per_mile ?? null,
+      units: routeContext?.units ?? 'mi',
+      home_location: routeContext?.home_location ?? null,
+      proximity: routeContext?.proximity ?? null,
       user_home_lat: userLocation?.lat,
       user_home_lng: userLocation?.lng,
     }),
@@ -61,12 +90,16 @@ export async function parseAndGeocode(
 }
 
 export async function generateRoute(
-  parsed: Record<string, unknown>,
+  parsed: ParsedRouteRequest,
   start: { lat: number; lng: number },
   geocodedConstraints?: ParseGeocodeResult['geocoded']['geocoded_constraints'],
-  interpretation?: string
+  interpretation?: string,
+  variation?: number,
+  personal?: Pick<GenerateRouteRequest, 'avoid_lines' | 'familiar_cells' | 'end' | 'pace_minutes_per_mile' | 'units'>,
+  signal?: AbortSignal
 ): Promise<GenerateRouteResponse> {
   const res = await fetch('/api/generate-route', {
+    signal,
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: JSON.stringify({
@@ -74,6 +107,8 @@ export async function generateRoute(
       start,
       geocoded_constraints: geocodedConstraints,
       interpretation,
+      variation,
+      ...personal,
     }),
   })
 
