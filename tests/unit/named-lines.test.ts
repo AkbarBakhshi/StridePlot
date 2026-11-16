@@ -76,6 +76,13 @@ describe('nearestRoadName', () => {
     expect(nearestRoadName(roads, 39.97, -86.135, 50)).toBeNull()
   })
 
+  it('finds a road just across a tile edge from the point', () => {
+    // The index is built in ~2 km tiles; one edge runs along lat 39.96.
+    const roads = index([['Edge Road', 0, [[39.9598, -86.15], [39.9598, -86.14]]]])
+    expect(nearestRoadName(roads, 39.9602, -86.145, 50)).toBe('Edge Road')
+    expect(nearestRoadName(roads, 39.9594, -86.145, 50)).toBe('Edge Road')
+  })
+
   it('prefers the street name over a route number on the same way and ignores rivers', () => {
     const keys = ['SR 37', 'Range Line Road', 'White River']
     const flat = [0, 2, 0, 2, 2, 1]

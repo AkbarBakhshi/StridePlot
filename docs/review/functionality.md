@@ -25,9 +25,6 @@ Stops come only from GraphHopper's `crossing` path detail (`graphhopper-client.t
 ### R-19 "Show me a different one" can repeat itself — minor [code]
 It only bumps the seed (`store.ts:416`). Nothing discourages the routes already shown; their cells could be passed as a discourage area the way familiar ground is.
 
-### R-22 Few options where the road network is thin: what is left — flaw [live]
-Planned-corner loops, a later seed wave and forgiving shared retracing took a 20 mi loop from Carmel from two options to four or five (see README). West of Zionsville (39.952, -86.352) a 5 mi loop still offers two, now both clean, and costs 145 engine calls. There the failing candidates each double back somewhere different, so it isn't one bottleneck, and the round trips' lengths jump past the 5 mi window (3.1, 4.5, 6.6, 9.0 mi). Next: fit planned-corner loops by scanning sizes at once, as the stop circles do (`scanDistance`), instead of correcting one size at a time; and cut spurs from round trips at more than 15 m rejoin distance.
-
 ### R-23 Spurs at planned waypoints can remain — flaw [code]
 Loops built leg by leg through planned points (`loopsViaStop` side points, `planAmenityLoop` circle targets) can run into a side street to reach a point and back out. Spur cutting (`withoutViaSpurs`) is applied to the engine's round trips and to the planned-corner loops added for R-22, because none of their via points is a stop; for stop loops a requested stop must not be cut. Passing the list of points that are real stops would let the cut apply to the rest. Such routes are ranked down for doubling back today.
 

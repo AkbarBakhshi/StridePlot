@@ -90,6 +90,8 @@ const WIND_AWARE_MPH = 10
 /** Shade is favoured automatically from this "feels like" temperature. */
 const HOT_FEELS_LIKE_F = 80
 const MAX_DISTANCE_CORRECTIONS = 3
+/** Sizes this close (as a share) to one already tried give the same route back. */
+const FIT_SAME_SIZE = 0.03
 const MAX_RETURNED_OPTIONS = 5
 /** With this many options passing their own checks, failing alternatives aren't offered. */
 const MIN_CLEAN_OPTIONS = 2
@@ -119,6 +121,8 @@ const RETURN_LEG_DISCOURAGE_HALF_WIDTH_M = 30
 const SAME_ROAD_HALF_WIDTH_M = 50
 /** A round trip that runs more of itself both ways than this is re-routed as a real loop. */
 const MAX_ROUND_TRIP_RETRACE = 0.15
+/** A round trip further than this share off its target is corrected before it is made a true loop. */
+const TRUE_LOOP_NEAR_SHARE = 0.25
 const MAX_CORRIDOR_POLYGONS = 60
 const INCLUDE_PLACE_PASS_MILES = 0.15
 /** Crossing a marked section, or starting on it, is fine; running along it isn't. */
@@ -433,6 +437,7 @@ export async function generateWithGraphHopper(
   // A range gets candidates of different lengths across it, not several at its midpoint.
   const roundTrips = (count: number, firstIndex = 0) => {
     const targets = spreadTargets(plan, count, fitTolerance)
+    const seen = new Set<string>()
     return Array.from({ length: count }, (_, n) => {
       const i = firstIndex + n
       const seed = Math.floor(random() * 2_000_000_000)
@@ -440,13 +445,17 @@ export async function generateWithGraphHopper(
       const aim = i % 2 === 0 ? attractBearing : (windFrom ?? undefined)
       const heading = aim != null ? (aim + jitter + 360) % 360 : undefined
       const chain = gh.scope()
-      return fitDistance(targets[n], fitTolerance, async (meters) =>
-        asTrueLoop(
-          await chain.roundTrip(modelInput, { start: startPoint, distance_meters: meters, seed, heading }),
-          startPoint,
-          chain,
-          modelInput
-        )
+      return fitDistance(
+        targets[n],
+        fitTolerance,
+        async (meters) => {
+          const loop = await chain.roundTrip(modelInput, { start: startPoint, distance_meters: meters, seed, heading })
+          // Re-routing as a true loop costs two more requests; only worth it near the length wanted.
+          return Math.abs(loop.distance - targets[n]) <= targets[n] * TRUE_LOOP_NEAR_SHARE
+            ? asTrueLoop(loop, startPoint, chain, modelInput)
+            : loop
+        },
+        seen
       )
     })
   }
@@ -728,15 +737,25 @@ export async function generateWithGraphHopper(
   }
 }
 
-/** Re-request with a scaled distance until the routed length is within tolerance. */
+/**
+ * Re-request with a corrected distance until the routed length is within tolerance.
+ *
+ * Once tries have landed both short and long, the next size is read off the line between
+ * the closest of each, not scaled from the last try alone: on a thin network the length
+ * jumps between a few loops (2.5 mi asked → 10 mi, 1.25 → 3 mi), and scaling from one side
+ * keeps overshooting. A size that was already tried is not asked for again.
+ */
 async function fitDistance(
   targetMiles: number,
   toleranceMiles: number,
-  requestRoute: (meters: number) => Promise<GraphHopperRoute>
+  requestRoute: (meters: number) => Promise<GraphHopperRoute>,
+  /** Routes other fits of this stage have already found; a first try that repeats one stops there. */
+  seen?: Set<string>
 ): Promise<Candidate> {
   let requestedMeters = targetMiles * METERS_PER_MILE
   let best: GraphHopperRoute | null = null
   let calls = 0
+  const tried: { meters: number; miles: number }[] = []
 
   for (let i = 0; i <= MAX_DISTANCE_CORRECTIONS; i++) {
     // A later correction failing (budget spent, no route) still leaves the best so far.
@@ -750,10 +769,35 @@ async function fitDistance(
       best = route
     }
     if (Math.abs(route.distance - targetMiles) <= toleranceMiles || route.distance <= 0) break
-    requestedMeters *= Math.min(2, Math.max(0.5, targetMiles / route.distance))
+    if (seen) {
+      const signature = routeSignature(route)
+      // Another seed already found this loop at this size, and its fit is correcting from it.
+      if (i === 0 && seen.has(signature)) break
+      seen.add(signature)
+    }
+    tried.push({ meters: requestedMeters, miles: route.distance })
+    const next = nextFitSize(tried, targetMiles) ?? requestedMeters * Math.min(2, Math.max(0.5, targetMiles / route.distance))
+    if (tried.some((t) => Math.abs(t.meters - next) <= next * FIT_SAME_SIZE)) break
+    requestedMeters = next
   }
 
   return { route: best!, calls }
+}
+
+/** The size between the closest short and long tries, when there are both. */
+function nextFitSize(tried: { meters: number; miles: number }[], targetMiles: number): number | null {
+  const short = tried.filter((t) => t.miles < targetMiles).sort((a, b) => b.miles - a.miles)[0]
+  const long = tried.filter((t) => t.miles > targetMiles).sort((a, b) => a.miles - b.miles)[0]
+  if (!short || !long || short.meters === long.meters) return null
+  const next = short.meters + ((targetMiles - short.miles) * (long.meters - short.meters)) / (long.miles - short.miles)
+  const [low, high] = [Math.min(short.meters, long.meters), Math.max(short.meters, long.meters)]
+  // A longer request that came back shorter: the length isn't monotonic here, so split the difference.
+  return next > low && next < high ? next : (low + high) / 2
+}
+
+function routeSignature(route: GraphHopperRoute): string {
+  const [lat, lng] = route.coordinates[Math.floor(route.coordinates.length / 2)] ?? [0, 0]
+  return `${route.distance.toFixed(2)}:${lat.toFixed(4)},${lng.toFixed(4)}`
 }
 
 /**

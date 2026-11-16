@@ -68,7 +68,7 @@ Checked with 104 unit tests, 9 route tests, parser requests for each new field, 
 
 ## Fixed on 2026-11-15
 
-The "still open" list from the day before. Sections for these have been removed from the other files, except the part of R-22 that is left.
+The "still open" list from the day before. Sections for these have been removed from the other files. R-22 was finished on 2026-11-16, below.
 
 | ID | Was | Now |
 |----|-----|-----|
@@ -76,7 +76,7 @@ The "still open" list from the day before. Sections for these have been removed 
 | G-03 | An out-of-region start was only caught when GraphHopper failed to snap it | `data/coverage.json` (nodes per ~5 km cell) is checked as soon as the start is geocoded: nothing else is looked up and the reply says the place is outside the map. `/api/generate-route` checks start and destination before calling the engine. A distant start match outside the map is reported as out of coverage, not "not found". Cells with under 100 nodes (bits of ways crossing the border) don't count, so Columbus OH and Detroit are refused; Chicago's Loop still passes and is left to the engine |
 | R-12 | No street-lighting data | `extract-osm-data` writes `data/lit-grid.json` (ways tagged `lit=*`, ~45 m cells; 13,616 ways in Indiana). "Well-lit" sets `runner_needs.prefer_lit`, which prefers lit ground in the custom model and ranks by lit share. Lit share of the pick, 4 mi loops: Carmel 11% → 26%, downtown Indianapolis 19% → 51%, Bloomington 32% → 68%. Every dark-hour route and every lit request reports lit / unlit / unmapped shares; the parser no longer says lighting is unknown |
 | R-16 | 201–218 engine calls for a request with stops; no call cap or time budget | Work runs in stages, each evaluated, and later stages run only while fewer than 3 distinct options pass every check: planned stop circles only when the loops via each stop fall short. The `Router` refuses calls past 160 or 20 s and stops repairing detours past 120 calls; stages are skipped past 10 s. A distance fit that hits the budget keeps its best route so far. Table below |
-| R-22 | 20 mi from Carmel: 2 options; 5 mi west of Zionsville: 1 clean option | Loops through planned corners (a triangle or square, legs routed without reuse, spurs to corners cut) are tried before a second seed wave. Retracing that most loops from a start share (one bridge) becomes a warning when it is under 15% of the run. 20 mi from Carmel: 4–5 clean options; west of Zionsville: 2 clean. The rest is in [functionality.md](functionality.md#r-22-few-options-where-the-road-network-is-thin-what-is-left--flaw-live) |
+| R-22 | 20 mi from Carmel: 2 options; 5 mi west of Zionsville: 1 clean option | Loops through planned corners (a triangle or square, legs routed without reuse, spurs to corners cut) are tried before a second seed wave. Retracing that most loops from a start share (one bridge) becomes a warning when it is under 15% of the run. 20 mi from Carmel: 4–5 clean options; west of Zionsville: 2 clean. Finished the next day, below |
 | F-09 | Miles only | Units (miles · feet or kilometres · metres) in settings, kept in the profile. The request carries them, so the server writes the summary, notes, warnings and highlights in that unit; the card, chips, elevation chart, directions, map markers (every km), POI labels, share text, saved routes and history follow. Pace is entered and shown per km. A bare "make it 8" is read in the runner's unit. Routing still works in miles |
 | U-11 | Surfaces and POIs told apart by colour alone; no live region; icon-only header buttons; tiny legend heading | Trails dashed, sidewalks dotted, quiet streets a centre line, roads striped (an overlay, since `line-gradient` can't be dashed); trails are now brown and quiet streets violet, away from the greens and teals; railway crossings grey. POIs are icons (drop, WC, three-lamp signal, railway cross, zebra), the same ones in the legend. New replies are announced once through a status region. The elevation chart describes itself (range, total climb, biggest climb). Header buttons show their label on hover and keyboard focus. Legend heading 0.7rem |
 
@@ -95,11 +95,29 @@ The thin-network case costs more because it now tries harder; everything stays u
 
 Checked with 130 unit tests, 13 route tests (four new: R-12, R-16, R-22 ×2), `tsc` and lint clean, parser requests for each changed field (including "well-lit", "under 3 miles", "never route me on 116th" and a Columbus, Ohio start), and in the browser in kilometres at desktop and phone sizes.
 
+## Fixed on 2026-11-16
+
+| ID | Was | Now |
+|----|-----|-----|
+| R-22 (rest) | West of Zionsville: 1 to 4 options depending on timing, 58–160 engine calls | Two causes. (1) The first route conversion in a process built the nearest-road index for every named way in the state, taking about 8 s of the 10 s stage budget, so later stages were often skipped; the index is now built per ~2 km tile as routes reach it (0.3 s). (2) Round trips there jump between a few loops (2.5 mi asked → 10 mi, 1.25 → 3 mi), and fitting scaled from the last try alone kept overshooting. `fitDistance` now aims between the closest short and long tries, never asks for a size it already tried, and stops a seed whose first try repeats another seed's loop; round trips far off their target skip the true-loop re-route (two calls) until they are corrected |
+
+Same requests, measured in one process each (calls · options (clean) · time):
+
+| Request | Before | After |
+|---------|--------|-------|
+| 5 mi loop, west of Zionsville | 58–138 · 1–4 · 8.8–10.4 s | 112 · 4 (4) · 3.1 s |
+| 8 mi loop, west of Zionsville | 160 · 2 (2) · 9.7 s | 138 · 3 (3) · 3.6 s |
+| 5 mi loop, Carmel | 63 · 3 (3) · 8.5 s | 63 · 3 (3) · 2.1 s |
+| 8 mi loop, Carmel | 30 · 3 (3) · 8.2 s | 25 · 3 (3) · 1.5 s |
+| 20 mi loop, Carmel | 46 · 2 (2) · 10.2 s | 90 · 3 (3) · 4.4 s |
+| 6 mi loop, Bloomington | 86 · 3 (3) · 9.3 s | 76 · 3 (3) · 2.4 s |
+
+These start from `current` location, so their seeds differ from the 2026-11-15 table, which started from a named place. Earlier measurements were also affected by the cold index whenever a process was fresh. Checked with 131 unit tests (one new: a road just across a tile edge), 13 route tests, `tsc` and lint.
+
 ## Still open, in rough order
 
 | ID | Problem |
 |----|---------|
-| R-22 | West of Zionsville still gets only two options, at 145 engine calls |
 | R-23 | Spurs at planned stop waypoints can remain |
 | R-18 | Elevation thresholds are absolute ("hilly" is unreachable in central Indiana) |
 | R-17 | Failures are routed by matching message text |

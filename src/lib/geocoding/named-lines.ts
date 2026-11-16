@@ -31,12 +31,25 @@ const CELL_DEG = 0.0004
 /** Route numbers are a worse label than the local street name on the same way. */
 const ROUTE_REF = /^(?:I|US|SR|CR|IN)[\s-]*\d/i
 
+/**
+ * Fine cells are built a tile at a time, for the tiles routes actually pass through:
+ * rasterising every named way in a state up front takes seconds.
+ */
 interface SpatialIndex {
+  /** tile id → way indices with a point or segment in the tile */
+  tiles: Map<number, number[]>
+  /** Tiles whose ways are already in `cells`. */
+  built: Set<number>
+  /** Ways already rasterised into `cells`. */
+  rasterised: Set<number>
   /** cell id → way indices that pass through the cell */
   cells: Map<number, number[]>
   /** Every name/ref key attached to the way */
   wayNames: string[][]
 }
+
+/** ~2 km. Small enough that building one is quick, large enough that a route touches few. */
+const TILE_DEG = 0.02
 
 let loading: Promise<LoadedIndex | null> | null = null
 
@@ -154,6 +167,12 @@ export function nearestRoadName(
   const reach = Math.ceil(radiusMeters / 40) + 1
   const cy = Math.floor((lat + 90) / CELL_DEG)
   const cx = Math.floor((lng + 180) / CELL_DEG)
+  // Every tile the searched cells fall in.
+  for (const ty of [cy - reach, cy + reach + 1].map((c) => Math.floor((c * CELL_DEG) / TILE_DEG))) {
+    for (const tx of [cx - reach, cx + reach + 1].map((c) => Math.floor((c * CELL_DEG) / TILE_DEG))) {
+      buildTile(data, spatial, ty * 100_000 + tx)
+    }
+  }
   const seen = new Set<number>()
   let bestName: string | null = null
   let bestMeters = radiusMeters
@@ -177,9 +196,34 @@ export function nearestRoadName(
   return bestName
 }
 
+/** Points along each segment of a road way (not rivers), `step` degrees apart at most. */
+function forEachWayPoint(
+  data: LoadedIndex,
+  wayIndex: number,
+  step: number,
+  visit: (lat: number, lng: number) => void
+): void {
+  const { index, points } = data
+  const offset = index.ways[wayIndex * 3]
+  const count = index.ways[wayIndex * 3 + 1]
+  if (index.ways[wayIndex * 3 + 2] === LINE_KIND_WATERWAY || count < 2) return
+  for (let p = offset; p < offset + count - 1; p++) {
+    const lat1 = points[p * 2] / index.scale
+    const lng1 = points[p * 2 + 1] / index.scale
+    const lat2 = points[(p + 1) * 2] / index.scale
+    const lng2 = points[(p + 1) * 2 + 1] / index.scale
+    const steps = Math.max(1, Math.ceil(Math.hypot(lat2 - lat1, lng2 - lng1) / step))
+    for (let s = 0; s <= steps; s++) {
+      const t = s / steps
+      visit(lat1 + (lat2 - lat1) * t, lng1 + (lng2 - lng1) * t)
+    }
+  }
+}
+
+/** Which tiles each way passes through; quick, since tiles are coarse. */
 function spatialIndex(data: LoadedIndex): SpatialIndex {
   if (data.spatial) return data.spatial
-  const { index, points } = data
+  const { index } = data
   const wayCount = Math.floor(index.ways.length / 3)
   const wayNames: string[][] = Array.from({ length: wayCount }, () => [])
   index.keys.forEach((key, keyIndex) => {
@@ -189,33 +233,34 @@ function spatialIndex(data: LoadedIndex): SpatialIndex {
   })
 
   const buckets = new Map<number, Set<number>>()
-  const add = (cell: number, wayIndex: number) => {
-    const set = buckets.get(cell)
-    if (set) set.add(wayIndex)
-    else buckets.set(cell, new Set([wayIndex]))
-  }
   for (let wayIndex = 0; wayIndex < wayCount; wayIndex++) {
-    const [offset, count, kind] = index.ways.slice(wayIndex * 3, wayIndex * 3 + 3)
-    if (kind === LINE_KIND_WATERWAY || count < 2) continue
-    for (let p = offset; p < offset + count - 1; p++) {
-      const lat1 = points[p * 2] / index.scale
-      const lng1 = points[p * 2 + 1] / index.scale
-      const lat2 = points[(p + 1) * 2] / index.scale
-      const lng2 = points[(p + 1) * 2 + 1] / index.scale
-      const steps = Math.max(1, Math.ceil(Math.hypot(lat2 - lat1, lng2 - lng1) / (CELL_DEG / 2)))
-      for (let s = 0; s <= steps; s++) {
-        const t = s / steps
-        const lat = lat1 + (lat2 - lat1) * t
-        const lng = lng1 + (lng2 - lng1) * t
-        add(Math.floor((lat + 90) / CELL_DEG) * 1_000_000 + Math.floor((lng + 180) / CELL_DEG), wayIndex)
-      }
-    }
+    forEachWayPoint(data, wayIndex, TILE_DEG / 2, (lat, lng) => {
+      const tile = Math.floor((lat + 90) / TILE_DEG) * 100_000 + Math.floor((lng + 180) / TILE_DEG)
+      const set = buckets.get(tile)
+      if (set) set.add(wayIndex)
+      else buckets.set(tile, new Set([wayIndex]))
+    })
   }
-
-  const cells = new Map<number, number[]>()
-  for (const [cell, set] of buckets) cells.set(cell, [...set])
-  data.spatial = { cells, wayNames }
+  const tiles = new Map<number, number[]>()
+  for (const [tile, set] of buckets) tiles.set(tile, [...set])
+  data.spatial = { tiles, built: new Set(), rasterised: new Set(), cells: new Map(), wayNames }
   return data.spatial
+}
+
+/** Puts every way through the tile into the fine cells (each way once, whole). */
+function buildTile(data: LoadedIndex, spatial: SpatialIndex, tile: number): void {
+  if (spatial.built.has(tile)) return
+  spatial.built.add(tile)
+  for (const wayIndex of spatial.tiles.get(tile) ?? []) {
+    if (spatial.rasterised.has(wayIndex)) continue
+    spatial.rasterised.add(wayIndex)
+    forEachWayPoint(data, wayIndex, CELL_DEG / 2, (lat, lng) => {
+      const cell = Math.floor((lat + 90) / CELL_DEG) * 1_000_000 + Math.floor((lng + 180) / CELL_DEG)
+      const list = spatial.cells.get(cell)
+      if (!list) spatial.cells.set(cell, [wayIndex])
+      else if (list[list.length - 1] !== wayIndex) list.push(wayIndex)
+    })
+  }
 }
 
 function labelForWay(names: string[] | undefined): string | null {
