@@ -43,7 +43,7 @@ Region (`.env`, written by `npm run setup-region`; read by docker compose, Next.
 
 ## Architecture
 
-Runner Route is an AI-powered running route planner. A user describes a run in natural language; the app parses it, geocodes the constraints, generates scored route options, and draws them on a MapLibre map.
+StridePlot (repo, package and localStorage keys: `runner-route`) is an AI-powered running route planner. The logo is `src/components/shared/Logo.tsx` (an SVG mark plus live text); the favicon is `src/app/favicon.ico`. A user describes a run in natural language; the app parses it, geocodes the constraints, generates scored route options, and draws them on a MapLibre map.
 
 ### Data flow
 

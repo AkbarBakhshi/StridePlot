@@ -50,7 +50,7 @@ export function RouteActions({ route, onRefine }: Props) {
 
   const handleShare = async () => {
     const date = new Date().toISOString().split('T')[0]
-    const filename = `routaly-${route.distance_miles}mi-${date}.gpx`
+    const filename = `strideplot-${route.distance_miles}mi-${date}.gpx`
     let shareUrl: string
 
     try {
@@ -61,7 +61,7 @@ export function RouteActions({ route, onRefine }: Props) {
     }
 
     const shareText = [
-      `Routaly: ${formatDistance(route.distance_miles, units)} • ${route.estimated_minutes} min`,
+      `StridePlot: ${formatDistance(route.distance_miles, units)} • ${route.estimated_minutes} min`,
       route.summary,
       caveat ? `Caveat: ${caveat}` : null,
       `Open this exact route: ${shareUrl}`,
@@ -84,7 +84,7 @@ export function RouteActions({ route, onRefine }: Props) {
         navigator.canShare({ files: [gpxFile] })
       ) {
         await navigator.share({
-          title: `${formatDistance(route.distance_miles, units)} Routaly`,
+          title: `${formatDistance(route.distance_miles, units)} StridePlot`,
           text: shareText,
           files: [gpxFile],
         })
@@ -98,7 +98,7 @@ export function RouteActions({ route, onRefine }: Props) {
     try {
       if (navigator.share) {
         await navigator.share({
-          title: `${formatDistance(route.distance_miles, units)} Routaly`,
+          title: `${formatDistance(route.distance_miles, units)} StridePlot`,
           text: shareText,
           url: shareUrl,
         })

@@ -39,4 +39,4 @@ The default `OSM_FILE` is `valhalla/custom_files/indiana-latest.osm.pbf`, and `d
 
 ### M-08 Naming leftovers [code]
 - `src/lib/mapbox.ts` holds MapLibre constants and colours.
-- The package is `runner-route`; the product, GPX files and page title say "Routaly"; localStorage keys are `runner-route-*`.
+- The package is `runner-route`; the product, GPX files and page title say "StridePlot"; localStorage keys are `runner-route-*`.
