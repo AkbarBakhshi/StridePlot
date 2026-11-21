@@ -1,0 +1,14 @@
+{
+  "mcpServers": {
+    "runner-route": {
+      "type": "stdio",
+      "command": "node",
+      "args": [
+        "--experimental-strip-types",
+        "--no-warnings",
+        "mcp/server.mts"
+      ],
+      "env": {}
+    }
+  }
+}

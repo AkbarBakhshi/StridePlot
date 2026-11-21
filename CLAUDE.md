@@ -17,6 +17,7 @@ npm run extract-osm-data # rebuild data/ from the OSM extract (~1 min for Indian
 npm run setup-region -- north-america/us/ohio  # download another Geofabrik region, update .env, rebuild data/
 npm run compare-engines  # GraphHopper vs Valhalla on sample prompts (needs dev server; APP_URL to override)
 npm run check-parser-schema  # how many fields the parser's strict tool schema has room for (a few Haiku calls)
+npm run mcp:smoke        # start the MCP server and call every tool, resource and prompt once (needs the dev server)
 ```
 
 ## Environment Variables
@@ -148,3 +149,7 @@ App Router (`src/app/`). The only page is `/` → `AppShell`. API routes live un
 ### Tests
 
 Vitest (`vitest.config.mts`, `@/` alias). Unit tests use synthetic geometry from `tests/unit/helpers.ts`; GPX parsing runs under happy-dom. Route tests call `generateWithGraphHopper` directly with fixed parameters (no Anthropic/Mapbox calls).
+
+### MCP server
+
+`mcp/server.mts` exposes the planner to MCP clients over stdio; `.mcp.json` registers it for Claude Code (`claude mcp get runner-route`). It is a thin adapter over the running app (`RUNNER_ROUTE_URL`, default `http://localhost:3000`): `plan_run` calls `/api/parse-prompt?geocode=true` then `/api/generate-route`, the way `submitPrompt` does, and keeps each option in memory as `run-N` for `get_route_details`, `export_gpx` (to `RUNNER_ROUTE_GPX_DIR`, default `~/Downloads`), the `runner-route://routes/{route_id}.gpx` resource and follow-ups (`follow_up_of`). The `long-run` prompt shows as `/mcp__runner-route__long-run`. Nothing in the server may write to stdout (it carries the protocol); log with `console.error`. It imports only `src/lib` files whose own imports are type-only (`gpx.ts`, `route-facts.ts`), because plain `node --experimental-strip-types` can't resolve the `@/` alias. Restarting it forgets planned routes.
