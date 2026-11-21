@@ -36,6 +36,18 @@ export function PromptInput() {
     setValue('')
   }
 
+  // The box moves between the sidebar and the map dock; keep what was typed when it does.
+  const valueRef = useRef(value)
+  useEffect(() => {
+    valueRef.current = value
+  }, [value])
+  useEffect(
+    () => () => {
+      if (valueRef.current.trim()) useAppStore.setState({ draftPrompt: valueRef.current })
+    },
+    []
+  )
+
   // Auto-focus on desktop only
   useEffect(() => {
     if (window.innerWidth >= 1024) {

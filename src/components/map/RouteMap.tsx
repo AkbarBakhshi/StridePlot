@@ -57,6 +57,8 @@ interface Props {
   onAvoidSection?: (section: AvoidedSection) => void
   /** Pixels at the bottom of the map hidden by other UI (the mobile sheet); routes are framed above it. */
   bottomInset?: number
+  /** Pixels at the left of the map hidden by a floating panel; routes are framed beside it and the legend moves right. */
+  leftInset?: number
   /** Every option on offer; the ones not selected are drawn faintly and can be clicked. */
   alternatives?: LiveRoute[]
   onSelectAlternative?: (routeId: string) => void
@@ -115,6 +117,15 @@ const METERS_PER_DEGREE = 111_320
 const PATTERN_LAYER_PREFIX = 'route-pattern-'
 
 /** A surface's pattern as a legend swatch: its colour, with the map's centre line or dashes on top. */
+/** The other options' line in the legend: round dots, as drawn on the map. */
+function OptionSwatch({ color }: { color: string }) {
+  return (
+    <svg width="22" height="8" viewBox="0 0 22 8" aria-hidden className="shrink-0">
+      <line x1="3" y1="4" x2="19" y2="4" stroke={color} strokeWidth="4" strokeLinecap="round" strokeDasharray="0 8" />
+    </svg>
+  )
+}
+
 function SurfaceSwatch({ surface, color }: { surface: string; color: string }) {
   const pattern = SURFACE_PATTERNS[surface]
   const scale = pattern?.width ?? 1
@@ -184,6 +195,7 @@ export function RouteMap({
   avoidedSections = NO_SECTIONS,
   onAvoidSection,
   bottomInset = 0,
+  leftInset = 0,
   alternatives = NO_ROUTES,
   onSelectAlternative,
   pinnedStart,
@@ -195,11 +207,16 @@ export function RouteMap({
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
+  /** The same map as state, so listeners attached to it are attached again if it is ever recreated. */
+  const [mapInstance, setMapInstance] = useState<MapLibreMap | null>(null)
   const popupRef = useRef<Popup | null>(null)
   const sectionPopupRef = useRef<Popup | null>(null)
   const onAvoidSectionRef = useRef(onAvoidSection)
   // Read when a route is framed; a change on its own shouldn't redraw the route.
   const bottomInsetRef = useRef(bottomInset)
+  const leftInsetRef = useRef(leftInset)
+  /** What was last framed, so it can be framed again when a panel beside the map comes or goes. */
+  const framedBboxRef = useRef<[number, number, number, number] | null>(null)
   const onSelectAlternativeRef = useRef(onSelectAlternative)
   const onPickStartRef = useRef(onPickStart)
   const pickStartLabelRef = useRef(pickStartLabel)
@@ -216,6 +233,12 @@ export function RouteMap({
   const appliedStyleRef = useRef<string | null>(null)
   const layerListenersRef = useRef<LayerListener[]>([])
   const [isLoaded, setIsLoaded] = useState(false)
+  /**
+   * Bumped each time a style finishes loading. A new style drops every layer the app added;
+   * a cached one can load before React renders the map as hidden, so `isLoaded` alone may
+   * never change and the route would not be drawn again.
+   */
+  const [styleVersion, setStyleVersion] = useState(0)
   const { resolvedTheme } = useTheme()
   const dark = resolvedTheme === 'dark'
   const colors = surfaceColors(dark)
@@ -227,7 +250,38 @@ export function RouteMap({
 
   useEffect(() => {
     bottomInsetRef.current = bottomInset
-  }, [bottomInset])
+    leftInsetRef.current = leftInset
+  }, [bottomInset, leftInset])
+
+  // A panel beside the map came or went (desktop chat ↔ map focus): the map has a new size
+  // and the route a new space to sit in, so frame it again.
+  useEffect(() => {
+    const map = mapInstance
+    if (!map || !isLoaded) return
+    const frame = requestAnimationFrame(() => {
+      map.resize()
+      const bbox = framedBboxRef.current
+      if (!bbox) return
+      map.fitBounds(
+        [
+          [bbox[0], bbox[1]],
+          [bbox[2], bbox[3]],
+        ],
+        {
+          padding: {
+            top: FIT_PADDING,
+            left: FIT_PADDING + leftInset,
+            right: FIT_PADDING,
+            bottom: FIT_PADDING + bottomInsetRef.current,
+          },
+          duration: 500,
+        }
+      )
+    })
+    return () => cancelAnimationFrame(frame)
+    // Only when the inset changes; the route's own changes are framed where it is drawn.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [leftInset])
 
   useEffect(() => {
     onSelectAlternativeRef.current = onSelectAlternative
@@ -245,7 +299,7 @@ export function RouteMap({
 
   // A click on the bare map offers to start runs there.
   useEffect(() => {
-    const map = mapRef.current
+    const map = mapInstance
     if (!map || !isLoaded) return
     const offerStart = (e: MapMouseEvent) => {
       if (!onPickStartRef.current || !sectionPopupRef.current) return
@@ -268,7 +322,7 @@ export function RouteMap({
     return () => {
       map.off('click', offerStart)
     }
-  }, [isLoaded])
+  }, [mapInstance, isLoaded])
 
   // Dots kept above the route: the pinned start, and the elevation chart's cursor.
   useEffect(() => {
@@ -276,7 +330,7 @@ export function RouteMap({
     if (!map || !isLoaded) return
     showDot(map, 'pinned-start', pinnedStart, { color: '#16a34a', radius: 7 })
     showDot(map, 'hover-point', hoverPoint, { color: '#f59e0b', radius: 6 })
-  }, [pinnedStart, hoverPoint, isLoaded, route, alternatives, avoidedSections, dark])
+  }, [pinnedStart, hoverPoint, isLoaded, styleVersion, route, alternatives, avoidedSections, dark])
 
   // Active surfaces from breakdown (percent > 0)
   const activeSurfaces = route
@@ -286,6 +340,9 @@ export function RouteMap({
         .map(([surface]) => surface)
     : []
 
+  // Drawn when the route on the map is one of several options (see the alternatives layer).
+  const otherOptions =
+    route && alternatives.some((option) => option.id === route.id) ? alternatives.length - 1 : 0
   const poiTypes = POI_TYPES.filter((type) => route?.pois?.some((poi) => poi.type === type))
   // Drawn once in the browser (this component never renders on the server).
   const [poiIcons] = useState(() =>
@@ -341,6 +398,7 @@ export function RouteMap({
         ensureRouteArrowImage(map)
         ensurePoiImages(map)
         setIsLoaded(true)
+        setStyleVersion((v) => v + 1)
       }
       // `load` waits for every tile. A style swap can finish without firing it again.
       map.on('style.load', reveal)
@@ -352,6 +410,7 @@ export function RouteMap({
       if (map.isStyleLoaded()) reveal()
 
       mapRef.current = map
+      setMapInstance(map)
     })
 
     return () => {
@@ -360,6 +419,8 @@ export function RouteMap({
         mapRef.current.remove()
         mapRef.current = null
       }
+      setMapInstance(null)
+      setIsLoaded(false)
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [])
@@ -370,13 +431,15 @@ export function RouteMap({
     if (!map || !isLoaded) return
     if (appliedStyleRef.current === mapStyle) return
 
-    let cancelled = false
     appliedStyleRef.current = mapStyle
+    // Hiding the map changes isLoaded, which re-runs this effect; that must not cancel the
+    // switch it started. Only a newer style does (appliedStyleRef moves on).
+    const requested = mapStyle
     setIsLoaded(false)
     resolveMapStyle(mapStyle)
       .catch(() => mapStyle)
       .then((style) => {
-        if (cancelled) return
+        if (appliedStyleRef.current !== requested || mapRef.current !== map) return
         let revealed = false
         const reveal = () => {
           if (revealed) return
@@ -384,14 +447,14 @@ export function RouteMap({
           ensureRouteArrowImage(map)
           ensurePoiImages(map)
           setIsLoaded(true)
+          setStyleVersion((v) => v + 1)
         }
+        // Right after setStyle the map still reports the old style as loaded, so drawing then
+        // would put the route on the style being replaced. Wait for the new one.
         map.once('style.load', reveal)
+        map.once('idle', reveal)
         map.setStyle(style, { diff: false })
-        if (map.isStyleLoaded()) reveal()
       })
-    return () => {
-      cancelled = true
-    }
   }, [mapStyle, isLoaded])
 
   // Render route
@@ -485,12 +548,20 @@ export function RouteMap({
         type: 'geojson',
         data: { type: 'Feature', properties: {}, geometry: { type: 'LineString', coordinates } },
       })
+      // Round dots: unlike a solid grey line they can't be taken for a road, and unlike red
+      // dashes (sections marked to avoid) they don't read as a closure. Dash lengths are in
+      // line widths, so [0, 2] with round caps is a dot every two widths.
       map.addLayer({
         id: `alt-route-layer-${index}`,
         type: 'line',
         source: sourceId,
         layout: { 'line-join': 'round', 'line-cap': 'round' },
-        paint: { 'line-color': dark ? '#a8a29e' : '#57534e', 'line-width': 3, 'line-opacity': 0.45 },
+        paint: {
+          'line-color': dark ? '#e7e5e4' : '#a8a29e',
+          'line-width': 4,
+          'line-opacity': dark ? 0.85 : 0.9,
+          'line-dasharray': [0, 2],
+        },
       })
       const hitId = `alt-route-hit-${index}`
       map.addLayer({
@@ -924,6 +995,7 @@ export function RouteMap({
     ) {
       try {
         framedRef.current = frameKey
+        framedBboxRef.current = bbox
         map.fitBounds(
           [
             [bbox[0], bbox[1]],
@@ -932,7 +1004,7 @@ export function RouteMap({
           {
             padding: {
               top: FIT_PADDING,
-              left: FIT_PADDING,
+              left: FIT_PADDING + leftInsetRef.current,
               right: FIT_PADDING,
               bottom: FIT_PADDING + bottomInsetRef.current,
             },
@@ -948,7 +1020,7 @@ export function RouteMap({
       for (const { event, layerId, handler } of layerListenersRef.current) map.off(event, layerId, handler)
       layerListenersRef.current = []
     }
-  }, [route, alternatives, avoidedSections, isLoaded, dark, colors, units, showNearby, nearbyStops])
+  }, [route, alternatives, avoidedSections, isLoaded, styleVersion, dark, colors, units, showNearby, nearbyStops])
 
   return (
     <div className="relative h-full w-full">
@@ -967,7 +1039,9 @@ export function RouteMap({
         <div
           role="group"
           aria-label="Map legend"
-          className="absolute bottom-8 left-2 z-10 rounded-lg border border-white/20 bg-black/60 px-3 py-2 backdrop-blur-sm"
+          className="absolute bottom-8 z-10 rounded-lg border border-white/20 bg-black/60 px-3 py-2 backdrop-blur-sm"
+          // With a panel over the left of the map, the legend moves to the other side.
+          style={leftInset > 0 ? { right: 8 } : { left: 8 }}
         >
           <p className="mb-1.5 text-[0.7rem] font-semibold uppercase tracking-wider text-white/70">Surface</p>
           <ul className="space-y-1">
@@ -981,6 +1055,15 @@ export function RouteMap({
               </li>
             ))}
           </ul>
+          {otherOptions > 0 && (
+            <div className="mt-1 flex items-center gap-2">
+              <OptionSwatch color={dark ? '#e7e5e4' : '#a8a29e'} />
+              <span className="text-xs text-white/90">
+                Other option{otherOptions === 1 ? '' : 's'}
+                <span className="text-white/60"> · click to pick</span>
+              </span>
+            </div>
+          )}
           {nearbyStops.length > 0 && (
             <button
               type="button"

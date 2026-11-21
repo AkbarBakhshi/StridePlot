@@ -118,7 +118,8 @@ StridePlot (repo, package and localStorage keys: `runner-route`) is an AI-powere
 | `src/lib/route-facts.ts` | Route summary fed back to the parser for follow-ups |
 | `src/lib/mapbox.ts` | Map constants (basemap style URLs, surface colours, patterns and labels, POI colours) |
 | `src/lib/map-symbols.ts` | POI icons drawn on a canvas, used by the map and its legend |
-| `src/components/layout/AppShell.tsx` | Top-level layout: desktop sidebar + map, or mobile bottom-sheet (one is mounted, chosen by `useIsDesktop`) |
+| `src/components/layout/AppShell.tsx` | Top-level layout: desktop sidebar + map, or mobile bottom-sheet (one is mounted, chosen by `useIsDesktop`). On desktop, `focus` switches between the chat sidebar and map focus: a reply with a route turns to the map, a reply in words, an error or a new chat turns to the chat; "Minimize chat" (top-left of the map), the dock's "Expand chat" / "Open chat" and ⌘B / Ctrl+B switch by hand, with or without a route |
+| `src/components/layout/MapDock.tsx` | Map focus on desktop: floating panel with the latest reply, the route card and the prompt; the map frames routes beside it (`leftInset`) and moves its legend right |
 | `src/components/map/RouteMap.tsx` | MapLibre GL map; `ssr: false` via `next/dynamic` |
 | `src/components/route/AppliedPreferences.tsx` | Removable chips: remembered preferences, run history, marked sections |
 | `scripts/extract-osm-data.mts` | Builds `data/` from the OSM extract |

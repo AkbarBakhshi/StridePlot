@@ -14,6 +14,9 @@ import { AppliedPreferences } from '@/components/route/AppliedPreferences'
 import { RouteCard } from '@/components/route/RouteCard'
 import { HeaderActions } from '@/components/layout/HeaderActions'
 import { MapControls } from '@/components/map/MapControls'
+import { MapDock, MAP_DOCK_MARGIN, MAP_DOCK_WIDTH } from '@/components/layout/MapDock'
+import { IconTip } from '@/components/ui/icon-tip'
+import { PanelLeftClose } from 'lucide-react'
 import { mapStyleUrl } from '@/lib/mapbox'
 import { useTheme } from 'next-themes'
 import type { Map as MapLibreMap } from 'maplibre-gl'
@@ -26,6 +29,8 @@ const RouteMap = dynamic(
 )
 
 type SheetSnap = 'collapsed' | 'half' | 'full'
+/** Desktop: the chat in a sidebar, or the map full-width with a floating dock. */
+type Focus = 'chat' | 'map'
 
 /** Collapsed, the sheet is as tall as its handle and prompt box, so neither is cut off. */
 const SHEET_HEIGHTS: Record<Exclude<SheetSnap, 'collapsed'>, string> = { half: '50dvh', full: '85dvh' }
@@ -52,6 +57,7 @@ export function AppShell({ coverage }: { coverage?: string }) {
   const messageCount = useAppStore((s) => s.messages.length)
   const hasMessages = messageCount > 0
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed')
+  const [focus, setFocus] = useState<Focus>('chat')
   const mapRef = useRef<MapLibreMap | null>(null)
   const sharedRouteLoadedRef = useRef(false)
   const { resolvedTheme } = useTheme()
@@ -71,8 +77,31 @@ export function AppShell({ coverage }: { coverage?: string }) {
         useChatHistoryStore.persist.rehydrate(),
       ])
       enableChatHistory()
+      // Back to a route on the map: show the map.
+      if (useAppStore.getState().currentRoute) setFocus('map')
     })()
   }, [])
+
+  // Focus follows the conversation: a reply that comes with a route turns to the map; a reply
+  // in words (an answer, a note, an error) or a new chat turns to the chat.
+  useEffect(
+    () =>
+      useAppStore.subscribe((state, previous) => {
+        if (state.conversationId !== previous.conversationId) {
+          setFocus(state.currentRoute ? 'map' : 'chat')
+          return
+        }
+        if (!state.currentRoute) {
+          if (previous.currentRoute) setFocus('chat')
+          return
+        }
+        const last = state.messages[state.messages.length - 1]
+        if (!last || last.id === previous.messages[previous.messages.length - 1]?.id) return
+        if (last.role !== 'assistant' || last.isTyping) return
+        setFocus(last.routeId ? 'map' : 'chat')
+      }),
+    []
+  )
 
   // On a phone the reply, its caveats and any error live in the sheet: open it when a
   // request starts or finishes, so sending from the collapsed sheet doesn't hide them.
@@ -132,6 +161,23 @@ export function AppShell({ coverage }: { coverage?: string }) {
       ? COLLAPSED_SHEET_PX
       : Math.round(window.innerHeight * 0.5)
 
+  // Map focus also works before there is a route: the dock keeps the prompt to ask for one.
+  const mapFocus = !!isDesktop && focus === 'map'
+
+  // ⌘B / Ctrl+B shows or hides the chat, as in editors with a sidebar.
+  useEffect(() => {
+    if (!isDesktop) return
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key.toLowerCase() !== 'b' || !(e.metaKey || e.ctrlKey) || e.altKey || e.shiftKey) return
+      e.preventDefault()
+      setFocus((current) => (current === 'map' ? 'chat' : 'map'))
+    }
+    window.addEventListener('keydown', onKey)
+    return () => window.removeEventListener('keydown', onKey)
+  }, [isDesktop])
+  // The dock covers the left of the map; routes are framed beside it.
+  const dockInset = mapFocus ? MAP_DOCK_WIDTH + MAP_DOCK_MARGIN : 0
+
   const handleRecenter = useCallback(() => {
     if (!mapRef.current || !currentRoute) return
     mapRef.current.fitBounds(
@@ -140,11 +186,17 @@ export function AppShell({ coverage }: { coverage?: string }) {
         [currentRoute.bbox[2], currentRoute.bbox[3]],
       ],
       {
-        padding: { top: MAP_PADDING, left: MAP_PADDING, right: MAP_PADDING, bottom: MAP_PADDING + sheetInset },
+        padding: {
+          top: MAP_PADDING,
+          left: MAP_PADDING + dockInset,
+          right: MAP_PADDING,
+          bottom: MAP_PADDING + sheetInset,
+        },
         duration: 600,
       }
     )
-  }, [currentRoute, sheetInset])
+  }, [currentRoute, sheetInset, dockInset])
+
 
   if (isDesktop === null) {
     return <div className="h-dvh w-screen bg-stone-50 dark:bg-stone-900" />
@@ -159,6 +211,7 @@ export function AppShell({ coverage }: { coverage?: string }) {
         avoidedSections={avoidedSections}
         onAvoidSection={currentRoute ? avoidSection : undefined}
         bottomInset={sheetInset}
+        leftInset={dockInset}
         alternatives={routeAlternatives}
         onSelectAlternative={selectRoute}
         pinnedStart={pinnedStart}
@@ -186,49 +239,70 @@ export function AppShell({ coverage }: { coverage?: string }) {
   if (isDesktop) {
     return (
       <div className="flex h-screen w-screen overflow-hidden">
-        {/* Sidebar */}
-        <div className="flex w-[40%] min-w-96 max-w-160 flex-col border-r border-stone-200 bg-stone-50 dark:border-stone-800 dark:bg-stone-900">
-          {/* Header */}
-          <div className="relative z-30 flex min-w-0 items-center gap-2 border-b border-stone-200 px-4 py-4 dark:border-stone-800">
-            <div className="min-w-0 flex-1">
-              <Logo />
-            </div>
-            <HeaderActions />
-          </div>
-
-          {showCenteredPrompt ? (
-            <div className="flex flex-1 items-center justify-center px-4 py-8">
-              <div className="w-full max-w-md">
-                <ChatThread coverage={coverage} />
-                <PromptInput />
-                <AppliedPreferences />
+        {/* Sidebar: the chat. Steps aside for the map when a route arrives (see `focus`). */}
+        {!mapFocus && (
+          <div className="flex w-[40%] min-w-96 max-w-160 flex-col border-r border-stone-200 bg-stone-50 animate-in fade-in slide-in-from-left-4 duration-300 dark:border-stone-800 dark:bg-stone-900">
+            {/* Header */}
+            <div className="relative z-30 flex min-w-0 items-center gap-2 border-b border-stone-200 px-4 py-4 dark:border-stone-800">
+              <div className="min-w-0 flex-1">
+                <Logo />
               </div>
+              <HeaderActions />
             </div>
-          ) : (
-            <>
-              {/* Chat thread — scrollable */}
-              <div className="flex flex-1 flex-col overflow-hidden">
-                <ChatThread coverage={coverage} />
-              </div>
 
-              {/* Route card — appears when route is active, scrollable when expanded */}
-              {routeCard && (
-                <div className="max-h-[55vh] overflow-y-auto border-t border-stone-200 px-4 py-3 dark:border-stone-800">
-                  {routeCard}
+            {showCenteredPrompt ? (
+              <div className="flex flex-1 items-center justify-center px-4 py-8">
+                <div className="w-full max-w-md">
+                  <ChatThread coverage={coverage} />
+                  <PromptInput />
+                  <AppliedPreferences />
                 </div>
-              )}
-
-              {/* Prompt input — pinned to bottom once conversation starts */}
-              <div className="border-t border-stone-200 dark:border-stone-800">
-                <AppliedPreferences />
-                <PromptInput />
               </div>
-            </>
-          )}
-        </div>
+            ) : (
+              <>
+                {/* Chat thread — scrollable */}
+                <div className="flex flex-1 flex-col overflow-hidden">
+                  <ChatThread coverage={coverage} />
+                </div>
+
+                {/* Route card — appears when route is active, scrollable when expanded */}
+                {routeCard && (
+                  <div className="max-h-[55vh] overflow-y-auto border-t border-stone-200 px-4 py-3 dark:border-stone-800">
+                    {routeCard}
+                  </div>
+                )}
+
+                {/* Prompt input — pinned to bottom once conversation starts */}
+                <div className="border-t border-stone-200 dark:border-stone-800">
+                  <AppliedPreferences />
+                  <PromptInput />
+                </div>
+              </>
+            )}
+          </div>
+        )}
 
         {/* Map */}
-        <div className="relative flex-1">{map}</div>
+        <div className="relative flex-1">
+          {map}
+          {mapFocus && <MapDock routeCard={routeCard} onOpenChat={() => setFocus('chat')} />}
+          {!mapFocus && (
+            <div className="absolute left-3 top-3 z-20">
+              <IconTip label="Minimize chat (⌘B)">
+                <button
+                  type="button"
+                  onClick={() => setFocus('map')}
+                  aria-label="Minimize the chat and show the full map"
+                  aria-keyshortcuts="Meta+B Control+B"
+                  className="flex h-8 items-center gap-1.5 rounded-lg border border-stone-200 bg-white/95 px-2.5 text-xs font-medium text-stone-700 shadow-sm backdrop-blur-sm hover:bg-white hover:text-stone-900 dark:border-stone-700 dark:bg-stone-900/95 dark:text-stone-200 dark:hover:bg-stone-800"
+                >
+                  <PanelLeftClose className="h-4 w-4" aria-hidden />
+                  Minimize chat
+                </button>
+              </IconTip>
+            </div>
+          )}
+        </div>
       </div>
     )
   }
@@ -257,7 +331,7 @@ export function AppShell({ coverage }: { coverage?: string }) {
         {/* Logo row (visible when not collapsed) */}
         <div className={cn('relative z-30 flex min-w-0 items-center gap-2 px-4 pb-2', sheetSnap === 'collapsed' && 'hidden')}>
           <div className="min-w-0 flex-1">
-            <Logo />
+            <Logo compact />
           </div>
           <HeaderActions />
         </div>
