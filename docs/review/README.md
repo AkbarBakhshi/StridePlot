@@ -127,6 +127,7 @@ These start from `current` location, so their seeds differ from the 2026-11-15 t
 | ID | Was | Now |
 |----|-----|-----|
 | Stops at the ends (new) | A half marathon with two restrooms from a pin beside a park's toilets passed them at mile 0 and again at the finish, counted that as two stops and said "No issues found" | A stop counts only a few miles in and before the last stretch (`stopZones` in `route-amenities.ts`: the first 20% of the run up to 3 mi, the last 10% up to 1.5 mi). A route whose only restroom or fountain is at the ends says so and ranks as missing it; loops aren't planned through stops beside the start, and those aren't offered as nearby stops to add. "A restroom in the first 2 miles" may be early, just not at the start itself. The 13.1 mi case now picks a loop with restrooms at mi 5.1 and 10.2 |
+| A-01 | No rate limits or size caps on the API; anyone could spend the Anthropic credit in a loop | `src/lib/api-guard.ts`: every API route has per-caller limits (parse 30/hour and 100/day, generate 40/hour and 150/day, add-stop 60/hour, geocode 40/hour, share 20 created and 120 read per hour) and a body-size cap; the parser and the route generator also have a daily cap for everyone (`PARSE_DAILY_LIMIT`, default 2000; `ROUTE_DAILY_LIMIT`, default 3000). Prompts over 1000 characters are refused. Counts are kept in Upstash Redis when configured, so they hold across Vercel instances, else in memory. On in production, off in development unless `RATE_LIMIT=on`. There is still no sign-in |
 
 ## Still open, in rough order
 
@@ -141,6 +142,5 @@ These start from `current` location, so their seeds differ from the 2026-11-15 t
 
 | ID | Blocker |
 |----|---------|
-| A-01 | No auth, rate limit or size caps on the API routes, including the one that spends Anthropic credit. The engine-call cap (R-16) bounds one request, not how many arrive |
 | A-03 | `data/` is gitignored, so a build from git ships without it; in-memory stores assume one long-lived process. (The worker file and `data/` are now traced into the server bundle.) |
 | F-05 | Share links live in server memory and die on restart |

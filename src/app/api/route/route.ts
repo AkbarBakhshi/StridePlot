@@ -1,9 +1,12 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { guardRequest, LIMITS, readJsonBody } from '@/lib/api-guard'
 import { requestRoute, type RouteRequest } from '@/lib/routing/valhalla-client'
 import { routeToGeoJSON, calculateSurfaceBreakdown } from '@/lib/routing/route-to-geojson'
 
 export async function POST(request: NextRequest) {
-  let body: {
+  const limited = await guardRequest(request, LIMITS.valhallaRoute)
+  if (limited) return limited
+  const read = await readJsonBody<{
     waypoints?: unknown
     surface_preferences?: unknown
     elevation_preference?: unknown
@@ -12,13 +15,9 @@ export async function POST(request: NextRequest) {
     exclude_locations?: unknown
     units?: unknown
     alternates?: unknown
-  }
-
-  try {
-    body = await request.json()
-  } catch {
-    return NextResponse.json({ success: false, error: 'Invalid JSON' }, { status: 400 })
-  }
+  }>(request, LIMITS.valhallaRoute)
+  if ('response' in read) return read.response
+  const body = read.body
 
   if (!body.waypoints || !Array.isArray(body.waypoints) || body.waypoints.length < 2) {
     return NextResponse.json(

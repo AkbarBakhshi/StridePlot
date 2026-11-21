@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { guardRequest, LIMITS, readJsonBody } from '@/lib/api-guard'
 import { addStopToRoute } from '@/lib/orchestrator/graphhopper-route'
 import type { AddStopRequest } from '@/lib/types'
 
@@ -7,12 +8,11 @@ export const maxDuration = 60
 
 /** The route on the map with a side trip to a water fountain or restroom the runner picked. */
 export async function POST(request: NextRequest) {
-  let body: AddStopRequest
-  try {
-    body = await request.json()
-  } catch {
-    return NextResponse.json({ success: false, error: 'Invalid JSON' }, { status: 400 })
-  }
+  const limited = await guardRequest(request, LIMITS.addStop)
+  if (limited) return limited
+  const read = await readJsonBody<AddStopRequest>(request, LIMITS.addStop)
+  if ('response' in read) return read.response
+  const body = read.body
 
   const { request: original, route, stop } = body ?? {}
   if (

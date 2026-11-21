@@ -83,12 +83,6 @@ Woods count as full shade and any park as half (`extract-osm-data.mts:57-58`); s
 
 ## API and platform
 
-### A-01 The API is open — security [code]
-No authentication, rate limiting or body-size limits on any route.
-- `/api/parse-prompt` spends Anthropic credit for any caller, with caller-supplied history (`parse.ts:21-31`).
-- `/api/generate-route` makes up to 160 GraphHopper calls per request (capped in the `Router` since 2026-11-15), and nothing limits how many requests arrive.
-- `/api/shared-route` stores arbitrary JSON.
-
 ### A-02 Request bodies are not validated — flaw [code]
 `generate-route/route.ts:16-28` checks only that `start` and `parsed` exist. `parsed` is `Record<string, unknown>`; `avoid_lines` and `familiar_cells` are unbounded. Distance is now checked (`distanceProblem` in `distance-plan.ts`); one schema shared by the parser tool definition and the route handler would cover the rest.
 

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { guardRequest, LIMITS, readJsonBody } from '@/lib/api-guard'
 import type { ParsePromptRequest } from '@/lib/types'
 import { parseRunningPrompt } from '@/lib/parser/parse'
 import { geocodeRouteParams } from '@/lib/geocoding/geocode-route-params'
@@ -12,17 +13,24 @@ import {
 /** Parsing and geocoding a request, with a slow geocoder, can take several seconds. */
 export const maxDuration = 60
 
-export async function POST(req: NextRequest) {
-  let body: ParsePromptRequest & { user_home_lat?: number; user_home_lng?: number }
+/** Longer than any run description; caps what one call can send to the model. */
+const MAX_PROMPT_CHARS = 1000
 
-  try {
-    body = await req.json()
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
-  }
+export async function POST(req: NextRequest) {
+  const limited = await guardRequest(req, LIMITS.parse)
+  if (limited) return limited
+  const read = await readJsonBody<ParsePromptRequest & { user_home_lat?: number; user_home_lng?: number }>(req, LIMITS.parse)
+  if ('response' in read) return read.response
+  const body = read.body
 
   if (!body.prompt || typeof body.prompt !== 'string') {
     return NextResponse.json({ error: 'prompt is required' }, { status: 400 })
+  }
+  if (body.prompt.length > MAX_PROMPT_CHARS) {
+    return NextResponse.json(
+      { error: `Please keep a request under ${MAX_PROMPT_CHARS} characters.` },
+      { status: 400 }
+    )
   }
 
   try {

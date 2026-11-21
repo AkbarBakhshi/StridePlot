@@ -15,11 +15,12 @@ browser ──> Vercel (Next.js) ──HTTPS + ?key=──> your server: Caddy �
 
 ## 0. Before you go live
 
-The review backlog (`docs/review/README.md`) lists these as blockers for a public site:
+Rate limits and size caps are built in (`src/lib/api-guard.ts`): each caller gets so many requests an hour and a day, and the parser and route generator have a daily cap for everyone. Still set a monthly **spend limit** in the Anthropic console: it's the backstop if a cap is set too high.
+
+The review backlog (`docs/review/README.md`) still lists these as blockers for a public site:
 
 | | What happens if you skip it | Minimum |
 |---|---|---|
-| **A-01** The API is open | Anyone can call `/api/parse-prompt` in a loop and spend your Anthropic credit; `/api/generate-route` can keep your GraphHopper server busy | Set a monthly **spend limit** in the Anthropic console before deploying; add rate limiting before sharing the link widely |
 | **F-05** Share links live in memory | On Vercel each request may land on a different instance, so a share link often won't open, and every deploy clears them | Avoid the share button for now, or move links to a store (e.g. Upstash Redis / Vercel KV) |
 | **A-03** `data/` is gitignored | A deploy built from git has no local OSM data: named roads fall back to the public Overpass server (often down), and shade, lighting, coverage checks and water/restroom stops are skipped | Step 3 below |
 
@@ -94,8 +95,17 @@ The API routes read `data/` (about 20 MB, built by `npm run extract-osm-data`), 
    | `NEXT_PUBLIC_DEFAULT_CENTER` | optional, `"lng,lat"` the map opens on |
 
    Not needed on Vercel: `OSM_FILE`, `OSM_REGION_URL`, `VALHALLA_URL`, `ROUTING_ENGINE`.
-4. **Function region** (Settings → Functions): **Washington, D.C. (iad1)**, or whichever is closest to your server.
-5. **Deploy.** Later pushes to `main` deploy automatically.
+   Optional, for the rate limits:
+
+   | Name | Value |
+   |---|---|
+   | `PARSE_DAILY_LIMIT` | requests to the Anthropic parser per day for everyone together (default 2000) |
+   | `ROUTE_DAILY_LIMIT` | route plans per day for everyone together (default 3000) |
+   | `RATE_LIMIT` | `off` turns the limits off (they're on in production by default) |
+
+4. **Rate-limit storage:** Vercel → Storage (or Marketplace) → **Upstash for Redis** → create a free database and connect it to the project. It adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` / `_TOKEN`), which the app reads. Without it the limits are kept per serverless instance, so a determined caller gets more than the limit. Redeploy after connecting it.
+5. **Function region** (Settings → Functions): **Washington, D.C. (iad1)**, or whichever is closest to your server.
+6. **Deploy.** Later pushes to `main` deploy automatically.
 
 The slow API routes allow 60 s (`maxDuration`); planning a route takes 2–6 s with the server close by.
 
@@ -108,6 +118,7 @@ The slow API routes allow 60 s (`maxDuration`); planning a route takes 2–6 s w
 - Open the site, drop a pin, ask for "5 miles on greenways".
 - Vercel → the deployment → **Logs**: errors from `/api/generate-route` mean GraphHopper isn't reachable (check `GRAPHHOPPER_URL`, the key, and `docker compose ps` on the server); `[amenities] … not found` or Overpass errors mean `data/` didn't ship (step 3).
 - A route far outside Indiana should be refused with "the map covers Indiana".
+- Limits: `curl -X POST https://<your site>/api/generate-route -d '{}'` 41 times in an hour; the 41st answers 429 with a `Retry-After` header. With Upstash connected, its dashboard shows `strideplot:rl:*` keys.
 
 ## 7. Custom domain (optional)
 

@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { guardRequest, LIMITS, readJsonBody } from '@/lib/api-guard'
 import { generateLoop } from '@/lib/orchestrator/generate-loop'
 import { generateOutAndBack } from '@/lib/orchestrator/generate-out-and-back'
 import { generateWithGraphHopper } from '@/lib/orchestrator/graphhopper-route'
@@ -9,13 +10,11 @@ import type { GenerateRouteRequest, RoutingEngine } from '@/lib/types'
 export const maxDuration = 60
 
 export async function POST(request: NextRequest) {
-  let body: GenerateRouteRequest
-
-  try {
-    body = await request.json()
-  } catch {
-    return NextResponse.json({ success: false, error: 'Invalid JSON' }, { status: 400 })
-  }
+  const limited = await guardRequest(request, LIMITS.generate)
+  if (limited) return limited
+  const read = await readJsonBody<GenerateRouteRequest>(request, LIMITS.generate)
+  if ('response' in read) return read.response
+  const body = read.body
 
   if (!body.start || typeof body.start.lat !== 'number' || typeof body.start.lng !== 'number') {
     return NextResponse.json(

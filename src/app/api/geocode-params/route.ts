@@ -1,4 +1,5 @@
 import { NextRequest, NextResponse } from 'next/server'
+import { guardRequest, LIMITS, readJsonBody } from '@/lib/api-guard'
 import type { ParsedRouteRequest } from '@/lib/types'
 import { geocodeRouteParams } from '@/lib/geocoding/geocode-route-params'
 
@@ -6,13 +7,11 @@ import { geocodeRouteParams } from '@/lib/geocoding/geocode-route-params'
 export const maxDuration = 60
 
 export async function POST(req: NextRequest) {
-  let body: { parsed: ParsedRouteRequest; home_lat?: number; home_lng?: number }
-
-  try {
-    body = await req.json()
-  } catch {
-    return NextResponse.json({ error: 'Invalid JSON' }, { status: 400 })
-  }
+  const limited = await guardRequest(req, LIMITS.geocode)
+  if (limited) return limited
+  const read = await readJsonBody<{ parsed: ParsedRouteRequest; home_lat?: number; home_lng?: number }>(req, LIMITS.geocode)
+  if ('response' in read) return read.response
+  const body = read.body
 
   if (!body.parsed) {
     return NextResponse.json({ error: 'parsed route params are required' }, { status: 400 })
