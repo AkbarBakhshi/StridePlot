@@ -1,5 +1,5 @@
 import type { RouteResult } from '../routing/route-result'
-import { longestDryStretch } from '../route-amenities'
+import { countStops, longestDryStretch } from '../route-amenities'
 import { stopCost, summarizeStops } from '../route-stops'
 import type { RunnerNeeds } from '../types'
 import { formatDistance, formatMarker, type DistanceUnit } from '../units'
@@ -9,6 +9,8 @@ export const NO_RUNNER_NEEDS: RunnerNeeds = {
   uninterrupted_miles: null,
   water: false,
   restroom: false,
+  restroom_stops: null,
+  water_stops: null,
   restroom_within_miles: null,
   max_miles_between_water: null,
   prefer_shade: false,
@@ -21,6 +23,8 @@ export function readRunnerNeeds(parsed: Record<string, unknown>): RunnerNeeds {
   if (needs.uninterrupted_miles) needs.minimize_stops = true
   if (needs.max_miles_between_water) needs.water = true
   if (needs.restroom_within_miles) needs.restroom = true
+  if (needs.restroom_stops) needs.restroom = true
+  if (needs.water_stops) needs.water = true
   return needs
 }
 
@@ -185,6 +189,11 @@ function assessAmenities(
       penalty += UNMET
       warnings.push('No water fountain along this route')
     } else {
+      const stops = countStops(pois, 'water')
+      if (needs.water_stops && stops < needs.water_stops) {
+        penalty += (UNMET / 2) * (needs.water_stops - stops)
+        warnings.push(`Only ${stops} water stop${stops === 1 ? '' : 's'} along this route (you wanted ${needs.water_stops})`)
+      }
       const dry = longestDryStretch(pois, route.distance)
       // Water at mile 5.5 of a 6-mile run barely counts; prefer it spread through the run.
       penalty += dry / Math.max(route.distance, 1)
@@ -209,7 +218,16 @@ function assessAmenities(
           ? `No restroom along this route — the closest is ${distance(closest_restroom_miles)} away by path`
           : 'No restroom along this route'
       )
-    } else if (within && firstRestroom.mile > within + EARLY_STOP_SLACK_MILES) {
+    } else {
+      const stops = countStops(pois, 'restroom')
+      if (needs.restroom_stops && stops < needs.restroom_stops) {
+        penalty += (UNMET / 2) * (needs.restroom_stops - stops)
+        warnings.push(
+          `Only ${stops} restroom stop${stops === 1 ? '' : 's'} along this route (you wanted ${needs.restroom_stops})`
+        )
+      }
+    }
+    if (firstRestroom && amenities.restroom > 0 && within && firstRestroom.mile > within + EARLY_STOP_SLACK_MILES) {
       penalty += UNMET / 2 + (firstRestroom.mile - within)
       warnings.push(
         closest_restroom_miles != null && closest_restroom_miles > within + EARLY_STOP_SLACK_MILES

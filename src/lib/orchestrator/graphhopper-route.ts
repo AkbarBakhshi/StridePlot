@@ -11,8 +11,8 @@ import {
   spreadTargets,
   type DistancePlan,
 } from '../distance-plan'
-import { findAmenities, type Amenity } from '../geocoding/amenities'
-import { locateAmenities, planAmenityLoop } from '../route-amenities'
+import { findAmenities, findLocalAmenities, type Amenity } from '../geocoding/amenities'
+import { closestOnRoute, countStops, locateAmenities, nearbyStops, NEARBY_STOP_METERS, planAmenityLoop } from '../route-amenities'
 import { loadShadeGrid, routeShadeShare, shadeAreas, type ShadeGrid } from '../shade'
 import { describeLighting, litAreas, loadLitGrid, routeLighting, type LitGrid } from '../lighting'
 import { compassPoint, getRunWeather, headwindBalance, type RunWeather } from '../weather'
@@ -36,12 +36,12 @@ import {
   type RunCustomModelInput,
 } from '../routing/graphhopper-custom-model'
 import { circlePolygon, corridorPolygons } from '../routing/area-polygons'
-import { cutRoute } from '../routing/cut-route'
+import { cutRoute, splitRoute } from '../routing/cut-route'
 import { milesAlongLines, milesOnSections } from '../scoring/avoided-sections'
 import { coverageLabel } from '../coverage'
 import { formatDuration, validPace } from '../pace'
 import { formatDistance, formatPaceIn, unitOf, type DistanceUnit } from '../units'
-import type { AvoidedSection, GenerateRouteRequest, GenerateRouteResponse, GeneratedRoute } from '../types'
+import type { AvoidedSection, GenerateRouteRequest, GenerateRouteResponse, GeneratedRoute, RunnerNeeds, StopPlace, AddStopRequest, AddStopResponse } from '../types'
 
 type RouteKind = 'loop' | 'out_and_back' | 'point_to_point'
 type Constraints = NonNullable<GenerateRouteRequest['geocoded_constraints']>
@@ -319,19 +319,8 @@ interface EvaluatedCandidate {
   overall_score: number
 }
 
-/**
- * Generate running routes with GraphHopper.
- *
- * Loops use GraphHopper's round_trip algorithm with several seeds in parallel; each is
- * re-requested with a corrected distance until it lands within tolerance. Runner
- * preferences, avoided roads/places and stay-near corridors are expressed as a
- * per-request custom model, so the engine itself steers onto paths instead of the
- * route being repaired afterwards.
- */
-export async function generateWithGraphHopper(
-  request: GenerateRouteRequest
-): Promise<GenerateRouteResponse> {
-  const startedAt = Date.now()
+/** Everything a request needs before routing: its plan, lookups, custom model, router and how routes are judged. */
+async function prepareRouting(request: GenerateRouteRequest, startedAt = Date.now()) {
   const { parsed, start, geocoded_constraints: geo } = request
   const pace = validPace(request.pace_minutes_per_mile)
   const units = unitOf(request.units)
@@ -340,9 +329,7 @@ export async function generateWithGraphHopper(
   const distance = parsed.distance as Record<string, unknown> | undefined
   const plan = planDistance(distance, units)
   const problem = distanceProblem(plan, units)
-  if (problem) {
-    return { success: false, route: null, iterations: 0, error: problem, debug: { engine: 'graphhopper', elapsed_ms: 0 } }
-  }
+  if (problem) return { problem }
   const targetMiles = plan.targetMiles
   const toleranceMiles = (targetMiles * ((distance?.tolerance_pct as number) ?? 10)) / 100
   const constraints = parsed.constraints as Record<string, unknown> | undefined
@@ -364,8 +351,10 @@ export async function generateWithGraphHopper(
   const needs = readRunnerNeeds(parsed)
   const wantsAmenities = needs.water || needs.restroom
   const reachMeters = Math.max(1, targetMiles * 0.45) * METERS_PER_MILE
-  const [amenityLookup, weather, shadeGrid, litGrid] = await Promise.all([
+  const [amenityLookup, areaAmenities, weather, shadeGrid, litGrid] = await Promise.all([
     wantsAmenities || targetMiles >= SHOW_AMENITIES_FROM_MILES ? findAmenities(start, reachMeters) : null,
+    // Every stop in reach, to offer as one the runner can add; only from the local index.
+    findLocalAmenities(start, reachMeters + NEARBY_STOP_METERS),
     getRunWeather(start, (parsed.time_of_day ?? null) as string | null, {
       day_offset: parsed.run_day_offset as number | null | undefined,
       hour: parsed.run_hour as number | null | undefined,
@@ -420,8 +409,59 @@ export async function generateWithGraphHopper(
     limit: MAX_ENGINE_CALLS,
     deadline: startedAt + HARD_TIME_BUDGET_MS,
   })
+  const evalContext: EvaluationContext = {
+    kind,
+    start,
+    plan,
+    toleranceMiles,
+    pace,
+    surfacePrefs,
+    elevationPref,
+    lightingRequired,
+    geo,
+    avoidRoadNames: [
+      ...new Set([
+        ...((constraints?.avoid_roads as string[] | undefined) ?? []),
+        ...(geo?.avoid_roads ?? []).map((r) => r.name),
+      ]),
+    ],
+    needsContext,
+    amenities: nearbyAmenities,
+    areaAmenities: areaAmenities ?? [],
+    avoidedSections: request.avoid_lines ?? [],
+    weather,
+    windFrom,
+    shadeGrid: shade,
+    autoShade: hot && !needs.prefer_shade,
+    familiar,
+    litGrid: lighting,
+    units,
+  }
+  return { startedAt, parsed, start, geo, pace, units, fmt, plan, targetMiles, toleranceMiles, constraints, surfacePrefs, elevationPref, lightingRequired, includePlaces, kind, needs, nearbyAmenities, windFrom, needsContext, modelInput, gh, evalContext }
+}
+
+/**
+ * Generate running routes with GraphHopper.
+ *
+ * Loops use GraphHopper's round_trip algorithm with several seeds in parallel; each is
+ * re-requested with a corrected distance until it lands within tolerance. Runner
+ * preferences, avoided roads/places and stay-near corridors are expressed as a
+ * per-request custom model, so the engine itself steers onto paths instead of the
+ * route being repaired afterwards.
+ */
+export async function generateWithGraphHopper(
+  request: GenerateRouteRequest
+): Promise<GenerateRouteResponse> {
+  const startedAt = Date.now()
+  const setup = await prepareRouting(request, startedAt)
+  if ('problem' in setup) {
+    return { success: false, route: null, iterations: 0, error: setup.problem, debug: { engine: 'graphhopper', elapsed_ms: 0 } }
+  }
+  const { parsed, start, geo, fmt, plan, targetMiles, toleranceMiles, includePlaces, kind, needs, nearbyAmenities, windFrom, needsContext, modelInput, gh, evalContext } = setup
+  // Several stops of a kind are only met by loops planned through them; round trips rarely pass even one.
+  const severalStops = (needs.restroom_stops ?? 1) > 1 || (needs.water_stops ?? 1) > 1
   // Needs are met by choosing among candidates, so give the ranking more to choose from.
-  const loopCandidates = hasRunnerNeeds(needs) ? LOOP_CANDIDATES_WITH_NEEDS : LOOP_CANDIDATES
+  const loopCandidates = hasRunnerNeeds(needs) && !severalStops ? LOOP_CANDIDATES_WITH_NEEDS : LOOP_CANDIDATES
   const random = createSeededRandom(
     buildRouteSeed(
       { parsed, start, geocoded_constraints: geo, variation: request.variation },
@@ -552,6 +592,8 @@ export async function generateWithGraphHopper(
                 waterStops,
                 needWater: needs.water,
                 needRestroom: needs.restroom,
+                restroomCount: needs.restroom_stops ?? 1,
+                waterCount: needs.water_stops ?? 1,
               }),
               gh.scope(),
               modelInput
@@ -565,9 +607,19 @@ export async function generateWithGraphHopper(
           .filter((a) => a.type === type)
           .map((a) => ({ amenity: a, miles: haversineDistance(start.lat, start.lng, a.lat, a.lng) }))
           .sort((a, b) => a.miles - b.miles)
-          .slice(0, VIA_STOP_CANDIDATES)
+          .slice(0, severalStops ? 1 : VIA_STOP_CANDIDATES)
           .map(({ amenity }) => loopsViaStop(startPoint, amenity, targetMiles, fitTolerance, gh.scope(), modelInput))
       )
+      // "Two restroom stops": run to one, on to the next, and home another way.
+      for (const type of ['water', 'restroom'] as const) {
+        const count = type === 'water' ? needs.water_stops : needs.restroom_stops
+        if (!count || count < 2) continue
+        for (const chain of stopChains(start, wantedAmenities.filter((a) => a.type === type), count, targetMiles)) {
+          viaStops.push(
+            loopsViaStop(startPoint, chain[chain.length - 1], targetMiles, fitTolerance, gh.scope(), modelInput, chain.slice(0, -1))
+          )
+        }
+      }
     }
   }
 
@@ -578,36 +630,11 @@ export async function generateWithGraphHopper(
     ...settled.flatMap((r) => (r.status === 'fulfilled' ? [r.value].flat() : [])),
     ...viaStopResults.flatMap((r) => r.candidates),
   ])
-  const restroomPaths = viaStopResults.filter((r) => r.stop.type === 'restroom').map((r) => r.outbound_miles)
+  const restroomPaths = viaStopResults
+    .filter((r) => r.stop.type === 'restroom' && !r.chained)
+    .map((r) => r.outbound_miles)
   needsContext.closest_restroom_miles = restroomPaths.length > 0 ? Math.min(...restroomPaths) : null
 
-  const evalContext: EvaluationContext = {
-    kind,
-    start,
-    plan,
-    toleranceMiles,
-    pace,
-    surfacePrefs,
-    elevationPref,
-    lightingRequired,
-    geo,
-    avoidRoadNames: [
-      ...new Set([
-        ...((constraints?.avoid_roads as string[] | undefined) ?? []),
-        ...(geo?.avoid_roads ?? []).map((r) => r.name),
-      ]),
-    ],
-    needsContext,
-    amenities: nearbyAmenities,
-    avoidedSections: request.avoid_lines ?? [],
-    weather,
-    windFrom,
-    shadeGrid: shade,
-    autoShade: hot && !needs.prefer_shade,
-    familiar,
-    litGrid: lighting,
-    units,
-  }
   const evaluated = candidates.map((candidate) => evaluate(candidate, evalContext))
   /** Adds a stage's routes, evaluated, to the pool. */
   const addStage = async (stage: Promise<Candidate | Candidate[]>[]) => {
@@ -711,9 +738,8 @@ export async function generateWithGraphHopper(
     )
     options.splice(1, 0, stopAlternative)
     options.length = Math.min(options.length, MAX_RETURNED_OPTIONS)
-    const stop = needs.water && needs.restroom ? 'water and restroom' : needs.restroom ? 'restroom' : 'water fountain'
     notes.push(
-      `Option 1 keeps to ${plan.label}, which isn't far enough to reach a ${stop}. Option 2 does reach one, at ${fmt(miles)}.`
+      `Option 1 keeps to ${plan.label}, which isn't far enough to ${stopsWanted(needs)}. Option 2 does, at ${fmt(miles)}.`
     )
   }
 
@@ -734,6 +760,128 @@ export async function generateWithGraphHopper(
     notes: notes.length > 0 ? notes : undefined,
     iterations: gh.calls,
     debug: { engine: 'graphhopper', elapsed_ms: Date.now() - startedAt, detour_retries: gh.retries },
+  }
+}
+
+/** Where the side trip to an added stop may leave and rejoin the route, in metres from its closest point. */
+const SIDE_TRIP_OFFSETS_M = [0, 150, 300]
+
+/**
+ * The engine route behind a route the runner already has: its segments, elevation and
+ * crossings. Water and restrooms are left out; evaluation finds them again.
+ */
+export function routeFromGenerated(route: GeneratedRoute): GraphHopperRoute {
+  const segments = route.geojson.features.flatMap((feature) => {
+    if (feature.geometry.type !== 'LineString') return []
+    const props = feature.properties ?? {}
+    return [
+      {
+        name: String(props.name ?? ''),
+        coordinates: feature.geometry.coordinates.map(([lng, lat]) => [lat, lng] as [number, number]),
+        distance: Number(props.distance ?? 0),
+        time_seconds: Number(props.time_seconds ?? 0),
+        rough_surface: Boolean(props.rough_surface),
+        instruction: String(props.instruction ?? ''),
+        ...(props.surface_type ? { surface_type: props.surface_type } : {}),
+      },
+    ]
+  })
+  const coordinates: [number, number][] = []
+  for (const segment of segments) {
+    for (const coord of segment.coordinates) {
+      const previous = coordinates[coordinates.length - 1]
+      if (!previous || previous[0] !== coord[0] || previous[1] !== coord[1]) coordinates.push(coord)
+    }
+  }
+  return {
+    coordinates,
+    distance: segments.reduce((sum, s) => sum + s.distance, 0),
+    time_seconds: segments.reduce((sum, s) => sum + s.time_seconds, 0),
+    bbox: route.bbox,
+    segments,
+    pois: (route.pois ?? []).filter((poi) => poi.type !== 'water' && poi.type !== 'restroom'),
+    elevation: route.elevation_profile ?? {
+      points: [],
+      total_gain_ft: route.elevation_gain_ft,
+      total_loss_ft: route.elevation_loss_ft,
+      max_elevation_ft: 0,
+      min_elevation_ft: 0,
+    },
+    waypoints: route.waypoints_used,
+  }
+}
+
+/**
+ * The route the runner has, with a side trip to a stop they picked on the map: it leaves
+ * the route near the stop, goes to it, and rejoins, keeping the rest as it was. The way in
+ * and out is the shortest of a few nearby leaving and rejoining points.
+ */
+export async function addStopToRoute({ request, route, stop }: AddStopRequest): Promise<AddStopResponse> {
+  const setup = await prepareRouting(request)
+  if ('problem' in setup) return { success: false, error: setup.problem }
+  const { gh, modelInput, evalContext, plan, fmt } = setup
+  const base = routeFromGenerated(route)
+  const coords = base.coordinates
+  if (coords.length < 2) return { success: false, error: 'That route has no path to add a stop to.' }
+
+  const along = [0]
+  for (let i = 1; i < coords.length; i++) {
+    along.push(along[i - 1] + haversineDistance(coords[i - 1][0], coords[i - 1][1], coords[i][0], coords[i][1]) * METERS_PER_MILE)
+  }
+  const milesPerMeter = along[along.length - 1] > 0 ? base.distance / along[along.length - 1] : 0
+  const { index } = closestOnRoute(coords, base.distance, stop)
+  const before = (meters: number) => {
+    let i = index
+    while (i > 0 && along[i] > meters) i--
+    return i
+  }
+  const after = (meters: number) => {
+    let i = index
+    while (i < coords.length - 1 && along[i] < meters) i++
+    return i
+  }
+  const entries = [...new Set(SIDE_TRIP_OFFSETS_M.map((d) => before(along[index] - d)))]
+  const exits = [...new Set(SIDE_TRIP_OFFSETS_M.map((d) => after(along[index] + d)))]
+  const stopPoint: [number, number] = [stop.lat, stop.lng]
+  const [legsIn, legsOut] = await Promise.all([
+    Promise.allSettled(entries.map((i) => gh.pointToPoint(modelInput, [coords[i], stopPoint]))),
+    Promise.allSettled(exits.map((j) => gh.pointToPoint(modelInput, [stopPoint, coords[j]]))),
+  ])
+  let best: { i: number; j: number; legIn: GraphHopperRoute; legOut: GraphHopperRoute; added: number } | null = null
+  entries.forEach((i, a) => {
+    const legIn = legsIn[a]
+    if (legIn.status !== 'fulfilled') return
+    exits.forEach((j, b) => {
+      const legOut = legsOut[b]
+      if (legOut.status !== 'fulfilled' || j < i) return
+      const added = legIn.value.distance + legOut.value.distance - (along[j] - along[i]) * milesPerMeter
+      if (!best || added < best.added) best = { i, j, legIn: legIn.value, legOut: legOut.value, added }
+    })
+  })
+  if (!best) return { success: false, error: "I couldn't find a way to that stop from the route." }
+  const { i, j, legIn, legOut } = best as NonNullable<typeof best>
+
+  const [head] = splitRoute(base, i)
+  const [, tail] = splitRoute(base, j)
+  const spliced = concatRoutes(concatRoutes(concatRoutes(head, legIn), legOut), tail)
+  const evaluated = evaluate(
+    { route: spliced, calls: gh.calls },
+    { ...evalContext, addedStops: [...(route.added_stops ?? []), stop] }
+  )
+  const generated = evaluated.generated
+  const addedMiles = generated.distance_miles - route.distance_miles
+  const outside = milesOutsideWindow(plan, generated.distance_miles)
+  let distanceNote: string | undefined
+  if (outside > 0 && !plan.assumed) {
+    const longer = generated.distance_miles > plan.maxMiles
+    distanceNote = `${fmt(generated.distance_miles)}, ${fmt(outside)} ${longer ? 'more' : 'less'} than the ${plan.label} you asked for`
+    generated.score?.warnings.unshift(`${distanceNote}, with the stops you added`)
+  }
+  return {
+    success: true,
+    route: generated,
+    added_miles: Math.round(addedMiles * 100) / 100,
+    ...(distanceNote ? { distance_note: distanceNote } : {}),
   }
 }
 
@@ -910,10 +1058,58 @@ async function extendWithoutReuse(
   return route
 }
 
+/** Stops this close together are one site (a park's three mapped toilets). */
+const SAME_SITE_MILES = 0.25
+/** Sites considered for chains of several stops, nearest first. */
+const CHAIN_SITES = 4
+/** Chains tried per request for several stops. */
+const STOP_CHAINS = 2
+
+/**
+ * Orders of `count` separate stop sites to run through, best first: the ones whose
+ * start → stops → start outline comes closest to the distance, without going past what a
+ * stop is worth running long for.
+ */
+export function stopChains<Stop extends { lat: number; lng: number }>(
+  start: { lat: number; lng: number },
+  stops: Stop[],
+  count: number,
+  targetMiles: number
+): Stop[][] {
+  const miles = (a: { lat: number; lng: number }, b: { lat: number; lng: number }) =>
+    haversineDistance(a.lat, a.lng, b.lat, b.lng)
+  const sites: Stop[] = []
+  for (const stop of [...stops].sort((a, b) => miles(start, a) - miles(start, b))) {
+    if (sites.length >= CHAIN_SITES) break
+    if (sites.every((site) => miles(site, stop) > SAME_SITE_MILES)) sites.push(stop)
+  }
+  const choose = (from: Stop[], k: number): Stop[][] =>
+    k === 0 ? [[]] : from.flatMap((stop, i) => choose(from.slice(i + 1), k - 1).map((rest) => [stop, ...rest]))
+  const angle = (s: Stop) => bearing(start.lat, start.lng, s.lat, s.lng)
+  return choose(sites, count)
+    .map((group) => {
+      // Visit them in order around the start, leaving and returning across the widest gap,
+      // so the loop doesn't cross itself.
+      const sorted = [...group].sort((a, b) => angle(a) - angle(b))
+      const gaps = sorted.map((s, i) => (angle(sorted[(i + 1) % sorted.length]) - angle(s) + 360) % 360)
+      const widest = gaps.indexOf(Math.max(...gaps))
+      const chain = [...sorted.slice(widest + 1), ...sorted.slice(0, widest + 1)]
+      const points = [start, ...chain, start]
+      const outline = points.slice(1).reduce((sum, p, i) => sum + miles(points[i], p), 0)
+      return { chain, routed: outline * CIRCUITY }
+    })
+    .filter((c) => c.routed <= targetMiles * (1 + STOP_DISTANCE_ALLOWANCE))
+    .sort((a, b) => Math.abs(a.routed - targetMiles) - Math.abs(b.routed - targetMiles))
+    .slice(0, STOP_CHAINS)
+    .map((c) => c.chain)
+}
+
 interface ViaStopLoops<Stop> {
   stop: Stop
-  /** Running distance from the start to the stop. */
+  /** Running distance from the start to the stop (through the earlier stops of a chain). */
   outbound_miles: number
+  /** The route passes other stops on the way to this one. */
+  chained: boolean
   candidates: Candidate[]
 }
 
@@ -928,14 +1124,23 @@ async function loopsViaStop<Stop extends { lat: number; lng: number }>(
   targetMiles: number,
   toleranceMiles: number,
   gh: Router,
-  modelInput: RunCustomModelInput
+  modelInput: RunCustomModelInput,
+  /** Stops to pass, in order, on the way to `stop`. */
+  earlier: { lat: number; lng: number }[] = []
 ): Promise<ViaStopLoops<Stop>> {
   const stopPoint: [number, number] = [stop.lat, stop.lng]
-  const outbound = await gh.pointToPoint(modelInput, [start, stopPoint])
-  const result: ViaStopLoops<Stop> = { stop, outbound_miles: outbound.distance, candidates: [] }
-  if (outbound.distance * 2 > targetMiles * (1 + STOP_DISTANCE_ALLOWANCE)) return result
+  const outbound = await routeLegsWithoutReuse(
+    [start, ...earlier.map((s) => [s.lat, s.lng] as [number, number]), stopPoint],
+    gh,
+    modelInput
+  )
+  const result: ViaStopLoops<Stop> = { stop, outbound_miles: outbound.distance, chained: earlier.length > 0, candidates: [] }
+  // Home from the last stop is about as far as getting there was, straight out; a chain
+  // curves back, so its way home is shorter.
+  const homeMiles = earlier.length > 0 ? haversineDistance(stop.lat, stop.lng, start[0], start[1]) * CIRCUITY : outbound.distance
+  if (outbound.distance + homeMiles > targetMiles * (1 + STOP_DISTANCE_ALLOWANCE)) return result
 
-  const spareMiles = targetMiles - outbound.distance * 2
+  const spareMiles = targetMiles - outbound.distance - homeMiles
   const away = bearing(start[0], start[1], stop.lat, stop.lng)
   // Straight home by another way is the shortest loop through the stop: when the stop is
   // about half the distance away, anything longer overshoots what the runner asked for.
@@ -1163,6 +1368,10 @@ interface EvaluationContext {
     avoidRoadNames: string[]
     needsContext: NeedsContext
     amenities: Amenity[]
+    /** Every stop in reach of the start, offered as stops the runner can add. */
+    areaAmenities: Amenity[]
+    /** Stops the runner added from the map: always on the route, and going to them isn't doubling back. */
+    addedStops?: StopPlace[]
     avoidedSections: AvoidedSection[]
     weather: RunWeather | null
     /** Set when it's windy enough for direction to matter. */
@@ -1179,7 +1388,15 @@ interface EvaluationContext {
 }
 
 function evaluate(candidate: Candidate, ctx: EvaluationContext): EvaluatedCandidate {
-  const amenityPois = locateAmenities(candidate.route.coordinates, candidate.route.distance, ctx.amenities)
+  const located = locateAmenities(candidate.route.coordinates, candidate.route.distance, ctx.amenities)
+  // A stop the runner added is on the route even when its building sits back from the path.
+  const added = (ctx.addedStops ?? [])
+    .filter((stop) => !located.some((p) => p.type === stop.type && p.lat === stop.lat && p.lng === stop.lng))
+    .map((stop) => ({
+      ...stop,
+      mile: Math.round(closestOnRoute(candidate.route.coordinates, candidate.route.distance, stop).mile * 100) / 100,
+    }))
+  const amenityPois = [...located, ...added].sort((a, b) => a.mile - b.mile)
   const route: GraphHopperRoute =
     amenityPois.length > 0
       ? {
@@ -1191,6 +1408,7 @@ function evaluate(candidate: Candidate, ctx: EvaluationContext): EvaluatedCandid
   // Going in and out of a stop or a place the runner asked for is not doubling back.
   const detourPoints: Array<{ lat: number; lng: number }> = [
     ...amenityPois.filter((p) => (p.type === 'water' ? needs.water : needs.restroom)),
+    ...(ctx.addedStops ?? []),
     ...(ctx.geo?.include_places ?? []).map((place) => place.location),
   ]
   const { breakdown } = classifyRoute(route.segments)
@@ -1263,8 +1481,10 @@ function evaluate(candidate: Candidate, ctx: EvaluationContext): EvaluatedCandid
   })
   // What the runner asked for comes before general notes, since the chat shows the first one.
   score.warnings.unshift(...needsAssessment.warnings)
-  const passes = (type: 'water' | 'restroom') => route.pois?.some((p) => p.type === type) ?? false
-  const meetsRequestedStops = (!needs.water || passes('water')) && (!needs.restroom || passes('restroom'))
+  const passes = (type: 'water' | 'restroom', wanted: number | null | undefined) =>
+    countStops(route.pois ?? [], type) >= Math.max(1, wanted ?? 1)
+  const meetsRequestedStops =
+    (!needs.water || passes('water', needs.water_stops)) && (!needs.restroom || passes('restroom', needs.restroom_stops))
 
   const validation = validateRoute(score)
   const overlap = ctx.kind === 'loop' ? analyzeOverlap(route, detourPoints) : null
@@ -1296,6 +1516,13 @@ function evaluate(candidate: Candidate, ctx: EvaluationContext): EvaluatedCandid
     ...(familiarShareOfRoute != null ? [describeNovelty(familiarShareOfRoute)] : []),
     ...(generated.highlights ?? []),
   ]
+  const offered = nearbyStops(route.coordinates, route.distance, ctx.areaAmenities)
+  if (offered.length > 0) generated.nearby_stops = offered
+  const missing = (['water', 'restroom'] as const).filter((type) =>
+    type === 'water' ? needs.water && !passes('water', needs.water_stops) : needs.restroom && !passes('restroom', needs.restroom_stops)
+  )
+  if (missing.length > 0) generated.missing_stops = missing
+  if (ctx.addedStops?.length) generated.added_stops = ctx.addedStops
 
   return {
     generated,
@@ -1398,6 +1625,18 @@ function describeDark(weather: RunWeather, lightingShown: boolean): string {
   return lightingShown
     ? `It will be dark at that hour${edge}. Lighting in OpenStreetMap is patchy, so check the route is lit where you need it`
     : `It will be dark at that hour${edge}. I have no street-lighting data here, so check this route is lit where you need it`
+}
+
+/** "pass 2 restrooms", "reach a water fountain"… for notes about what a route couldn't fit in. */
+function stopsWanted(needs: RunnerNeeds): string {
+  const part = (count: number | null | undefined, one: string, many: string) =>
+    count && count > 1 ? `${count} ${many}` : `a ${one}`
+  const parts = [
+    ...(needs.water ? [part(needs.water_stops, 'water fountain', 'water stops')] : []),
+    ...(needs.restroom ? [part(needs.restroom_stops, 'restroom', 'restrooms')] : []),
+  ]
+  const many = (needs.water_stops ?? 1) > 1 || (needs.restroom_stops ?? 1) > 1
+  return `${many ? 'pass' : 'reach'} ${parts.join(' and ')}`
 }
 
 const FOUNTAINS_OFF_NOTE = 'Outdoor fountains are often shut off for winter — carry water or check before relying on one'

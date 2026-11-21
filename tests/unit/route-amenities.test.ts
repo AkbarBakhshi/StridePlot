@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import type { Amenity } from '@/lib/geocoding/amenities'
 import { haversineDistance, pointAtDistance } from '@/lib/orchestrator/geo-utils'
-import { describeAmenities, locateAmenities, longestDryStretch, planAmenityLoop } from '@/lib/route-amenities'
+import { closestOnRoute, countStops, describeAmenities, nearbyStops, locateAmenities, longestDryStretch, planAmenityLoop } from '@/lib/route-amenities'
 import { CARMEL, lengthMiles, path, walk } from './helpers'
 
 const at = (type: Amenity['type'], [lat, lng]: [number, number], eastMeters = 0): Amenity => ({
@@ -41,8 +41,66 @@ describe('water spacing', () => {
   })
 })
 
+describe('nearbyStops', () => {
+  const route = walk(CARMEL, 0, 2, 40)
+  const total = lengthMiles(route)
+  const mileOne = pointAtDistance(CARMEL[0], CARMEL[1], 0, 1) as [number, number]
+
+  it('offers stops off the route, nearest first, one per site, but not ones it passes or far away', () => {
+    const offered = nearbyStops(route, total, [
+      at('restroom', mileOne, 150),
+      at('restroom', mileOne, 180), // same park, another mapped toilet
+      at('water', mileOne, 400),
+      at('water', mileOne, 30), // on the route
+      at('restroom', mileOne, 2000), // too far
+    ])
+    expect(offered.map((s) => [s.type, Math.round(s.off_route_m / 10) * 10])).toEqual([
+      ['restroom', 150],
+      ['water', 400],
+    ])
+    expect(offered[0].mile).toBeCloseTo(1, 1)
+  })
+
+  it('finds where a point is closest to the route', () => {
+    const closest = closestOnRoute(route, total, { lat: mileOne[0], lng: mileOne[1] + 0.001 })
+    expect(closest.mile).toBeCloseTo(1, 1)
+    expect(closest.off_route_m).toBeGreaterThan(80)
+    expect(closest.off_route_m).toBeLessThan(90)
+  })
+})
+
+describe('countStops', () => {
+  const restroom = (mile: number) => ({ type: 'restroom' as const, mile, lat: 0, lng: 0 })
+
+  it('counts passes a mile or more apart, including the same restroom passed twice', () => {
+    expect(countStops([restroom(2), restroom(10)], 'restroom')).toBe(2)
+    expect(countStops([restroom(4.3), restroom(4.7)], 'restroom')).toBe(1)
+    expect(countStops([restroom(1), restroom(1.6), restroom(2.2)], 'restroom')).toBe(2)
+    expect(countStops([restroom(1)], 'water')).toBe(0)
+  })
+})
+
 describe('planAmenityLoop', () => {
   const start = { lat: CARMEL[0], lng: CARMEL[1] }
+
+  it('visits as many restrooms as were asked for, even past the nearest few targets', () => {
+    // Three restrooms all on the same side: the targets' own snapping would take only one or two.
+    const restrooms = [30, 50, 70].map((deg) => at('restroom', pointAtDistance(start.lat, start.lng, deg, 0.8) as [number, number]))
+    const fountain = at('water', pointAtDistance(start.lat, start.lng, 300, 0.6) as [number, number])
+    const points = planAmenityLoop({
+      start,
+      amenities: [...restrooms, fountain],
+      loopMiles: 5,
+      rotationDeg: 0,
+      waterStops: 0,
+      needWater: true,
+      needRestroom: true,
+      restroomCount: 2,
+    })
+    const visited = restrooms.filter((r) => points.some(([lat, lng]) => lat === r.lat && lng === r.lng))
+    expect(visited.length).toBeGreaterThanOrEqual(2)
+    expect(points).toContainEqual([fountain.lat, fountain.lng])
+  })
 
   it('starts and ends at the start and routes through a required restroom in reach', () => {
     const restroom = at('restroom', pointAtDistance(start.lat, start.lng, 45, 0.6) as [number, number])

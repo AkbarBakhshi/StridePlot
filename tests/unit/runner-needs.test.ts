@@ -26,6 +26,18 @@ describe('assessRunnerNeeds', () => {
     expect(readRunnerNeeds({ runner_needs: { max_miles_between_water: 3 } }).water).toBe(true)
   })
 
+  it('reports a route with fewer restroom stops than asked for, and ranks it below one with enough', () => {
+    const restroom = (mile: number): RoutePoi => ({ type: 'restroom', mile, lat: 0, lng: 0 })
+    const needs = readRunnerNeeds({ runner_needs: { restroom_stops: 2 } })
+    expect(needs.restroom).toBe(true)
+    const one = assessRunnerNeeds(route([restroom(4.7)]), ctx(needs), none)
+    const two = assessRunnerNeeds(route([restroom(2), restroom(5)]), ctx(needs), none)
+    expect(one.warnings).toContain('Only 1 restroom stop along this route (you wanted 2)')
+    expect(leadCaveats([], one.warnings)).toContain('Only 1 restroom stop along this route (you wanted 2)')
+    expect(two.warnings).toEqual([])
+    expect(one.penalty).toBeGreaterThan(two.penalty)
+  })
+
   it('heavily penalises a route with no water when water was asked for', () => {
     const missed = assessRunnerNeeds(route(), ctx({ water: true }), none)
     const met = assessRunnerNeeds(route([water(3)]), ctx({ water: true }), none)

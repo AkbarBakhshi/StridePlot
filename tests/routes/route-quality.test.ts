@@ -6,11 +6,12 @@
 import { beforeAll, describe, expect, it } from 'vitest'
 import { findNamedLines } from '@/lib/geocoding/overpass'
 import { getOptionDistanceToleranceMiles } from '@/lib/distance-plan'
-import { generateWithGraphHopper } from '@/lib/orchestrator/graphhopper-route'
+import { addStopToRoute, generateWithGraphHopper } from '@/lib/orchestrator/graphhopper-route'
 import { addLinesToCells, cellsNear, familiarShare, type CellKey } from '@/lib/run-history'
 import { detourMiles, findPointlessDetours } from '@/lib/scoring/detours'
 import { analyzeOverlap, measureBacktrackRatio } from '@/lib/scoring/loop-quality'
 import { milesAlongLines } from '@/lib/scoring/avoided-sections'
+import { countStops } from '@/lib/route-amenities'
 import { loadLitGrid, routeLighting } from '@/lib/lighting'
 import type { GeneratedRoute, GenerateRouteRequest, ParsedRouteRequest, RunnerNeeds } from '@/lib/types'
 import { routeFrom } from '../unit/helpers'
@@ -111,6 +112,38 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
     expect(second.score?.warnings.join()).toContain('No restroom in the first 3 mi')
     expect(second.score?.warnings.join()).toContain('longer than you asked for (8 mi)')
     expect(analyzeOverlap(routeFrom(coordinates(second))).total_ratio).toBeLessThan(0.5)
+  })
+
+  it('"two restroom stops" picks a route that passes two, and says so when an option has fewer', async () => {
+    const options = await generate({
+      start: { lat: 39.952, lng: -86.352 },
+      parsed: parsed(14, { needs: { restroom: true, restroom_stops: 2 } }),
+    })
+    expect(countStops(options[0].pois ?? [], 'restroom')).toBeGreaterThanOrEqual(2)
+    for (const option of options.slice(1)) {
+      const stops = countStops(option.pois ?? [], 'restroom')
+      if (stops === 1) expect(option.score?.warnings.join()).toContain('Only 1 restroom stop along this route (you wanted 2)')
+    }
+  })
+
+  it('a stop picked on the map is added as a side trip, priced, and meets the request', async () => {
+    const start = { lat: 39.952, lng: -86.352 }
+    const request = { start, parsed: parsed(14, { needs: { restroom: true, restroom_stops: 2 } }), geocoded_constraints: EMPTY_GEO }
+    const options = await generate(request)
+    const short = options.find((o) => o.missing_stops?.includes('restroom') && o.nearby_stops?.some((s) => s.type === 'restroom'))
+    expect(short, 'an option short of restrooms with one nearby').toBeDefined()
+    const stop = short!.nearby_stops!.find((s) => s.type === 'restroom')!
+    const added = await addStopToRoute({ request: request as unknown as GenerateRouteRequest, route: short!, stop })
+    expect(added.success, added.error).toBe(true)
+    const route = added.route!
+    expect(route.pois?.some((p) => p.type === 'restroom' && p.lat === stop.lat && p.lng === stop.lng)).toBe(true)
+    expect(countStops(route.pois ?? [], 'restroom')).toBeGreaterThan(countStops(short!.pois ?? [], 'restroom'))
+    // About the side trip and no more: out to the stop and back, plus a little.
+    expect(added.added_miles!).toBeGreaterThan(0)
+    expect(added.added_miles!).toBeLessThan(((stop.off_route_m * 2) / 1609.344) * 1.8 + 0.2)
+    expect(route.distance_miles).toBeCloseTo(short!.distance_miles + added.added_miles!, 1)
+    expect(route.added_stops).toEqual([stop])
+    expect(route.score?.failures ?? []).toEqual([])
   })
 
   it('does not leave a main road for a side street only to rejoin it a block later', async () => {

@@ -42,6 +42,15 @@ export async function findAmenities(
   return remote ? { amenities: remote, available: true } : { amenities: [], available: false }
 }
 
+/** Like findAmenities, from the local index only (no Overpass); null without the index. */
+export async function findLocalAmenities(
+  center: { lat: number; lng: number },
+  radiusMeters: number
+): Promise<Amenity[] | null> {
+  const local = await loadLocalIndex()
+  return local ? local.filter((a) => withinRadius(a, center, radiusMeters)) : null
+}
+
 function loadLocalIndex(): Promise<Amenity[] | null> {
   localIndex ??= readFile(AMENITIES_FILE, 'utf8')
     .then((text) => {

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest'
-import { cutRoute } from '@/lib/routing/cut-route'
+import { cutRoute, splitRoute } from '@/lib/routing/cut-route'
 import type { GraphHopperRoute } from '@/lib/routing/graphhopper-client'
 import { findPointlessDetours, routePoints } from '@/lib/scoring/detours'
 import { CARMEL, lengthMiles, path, type LatLng } from './helpers'
@@ -66,5 +66,23 @@ describe('cutRoute', () => {
   it('returns the route unchanged when there is nothing between the points', () => {
     const route = routeWithSpur()
     expect(cutRoute(route, 5, 5)).toBe(route)
+  })
+})
+
+describe('splitRoute', () => {
+  it('splits into a part ending at the point and a part starting there, with distances, stops and climb shared out', () => {
+    const route = routeWithSpur()
+    const at = 20 // the end of the first mile
+    const [head, tail] = splitRoute(route, at)
+    expect(head.coordinates[head.coordinates.length - 1]).toEqual(route.coordinates[at])
+    expect(tail.coordinates[0]).toEqual(route.coordinates[at])
+    expect(head.distance).toBeCloseTo(1, 2)
+    expect(head.distance + tail.distance).toBeCloseTo(route.distance, 6)
+    expect(head.coordinates.length + tail.coordinates.length - 1).toBe(route.coordinates.length)
+    expect(head.pois!.map((p) => p.mile)).toEqual([0.5])
+    expect(tail.pois!.map((p) => Math.round(p.mile * 10) / 10)).toEqual([0.2, 1])
+    expect(tail.elevation.points[0].distance_miles).toBe(0)
+    expect(head.elevation.total_gain_ft + tail.elevation.total_gain_ft).toBeCloseTo(50, 0)
+    expect(head.elevation.total_loss_ft + tail.elevation.total_loss_ft).toBeCloseTo(40, 0)
   })
 })

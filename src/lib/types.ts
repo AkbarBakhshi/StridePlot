@@ -369,6 +369,48 @@ export interface GeneratedRoute {
   stops?: RouteStops
   /** One-line runner-facing facts: stops, water, wind, shade, novelty. */
   highlights?: string[]
+  /** Water and restrooms near the route but not on it, which the runner can add. */
+  nearby_stops?: NearbyStop[]
+  /** Stop types the runner asked for that this route doesn't have enough of. */
+  missing_stops?: StopType[]
+  /** Stops the runner added from the map, in the order added. */
+  added_stops?: StopPlace[]
+}
+
+export type StopType = 'water' | 'restroom'
+
+/** A water fountain or restroom, wherever it is. */
+export interface StopPlace {
+  type: StopType
+  lat: number
+  lng: number
+  name?: string
+}
+
+/** A stop off the route: how far off, and where along the route it is closest. */
+export interface NearbyStop extends StopPlace {
+  /** Straight-line metres from the closest point of the route. */
+  off_route_m: number
+  /** Mile of that closest point. */
+  mile: number
+}
+
+/** POST /api/add-stop: the route on the map with a side trip to `stop`. */
+export interface AddStopRequest {
+  /** The request that produced the route, as sent to /api/generate-route. */
+  request: GenerateRouteRequest
+  route: GeneratedRoute
+  stop: StopPlace
+}
+
+export interface AddStopResponse {
+  success: boolean
+  route?: GeneratedRoute
+  /** Length the side trip adds (negative if the new way is shorter). */
+  added_miles?: number
+  /** Set when the new length is outside what the runner asked for. */
+  distance_note?: string
+  error?: string
 }
 
 export interface GenerateRouteResponse {
