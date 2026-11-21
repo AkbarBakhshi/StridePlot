@@ -114,6 +114,14 @@ Same requests, measured in one process each (calls · options (clean) · time):
 
 These start from `current` location, so their seeds differ from the 2026-11-15 table, which started from a named place. Earlier measurements were also affected by the cold index whenever a process was fresh. Checked with 131 unit tests (one new: a road just across a tile edge), 13 route tests, `tsc` and lint.
 
+## Fixed on 2026-11-20
+
+| ID | Was | Now |
+|----|-----|-----|
+| Stop counts (new) | "A 14 mile loop with two restroom stops" was parsed as "a restroom", so a route passing one restroom said "No issues found" | The parser has `restroom_stops` and `water_stops` (a count above one; `check-parser-schema` now reports 3 fields of room, from 5). Stops are counted as passes at least a mile apart, so the same restroom at mile 2 and mile 10 is two and a spur to it is one. A route with fewer is ranked down and says "Only 1 restroom stop along this route (you wanted 2)"; it no longer counts as meeting the request. Loops are planned through a chain of separate stop sites (start → first → second → home another way), planned circles visit as many stops as asked, and the chip reads "2 restrooms". The 14 mi request west of Zionsville now picks a route passing two restrooms (mi 4.4 and 9.3, or 4.8 and 9.7 depending on the seed), where before every option had one or none |
+
+| Add a stop (new) | A route short of the stops asked for could only be regenerated; a restroom 150 m off the trail didn't count and couldn't be picked | Every route carries the water and restrooms within 800 m that it doesn't pass (`nearby_stops`, one per site) and the stop types it is short of (`missing_stops`). The map shows them as faded icons when a requested stop is missing, and a legend button shows or hides them for any route. Clicking one prices a side trip first ("+0.7 mi → 15.1 mi total", with a note when that's outside the distance asked for); "Add to route" applies it. `POST /api/add-stop` rebuilds the engine route from the one on the map, leaves it at the best of a few points near the stop, routes there and back with the request's custom model, and judges the result like any generated route. Added stops appear as chips and can be removed, which re-adds the others to the route as it was before |
+
 ## Still open, in rough order
 
 | ID | Problem |
