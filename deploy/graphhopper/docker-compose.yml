@@ -1,0 +1,49 @@
+# GraphHopper for the deployed app, behind Caddy (HTTPS, and only requests carrying the shared key).
+# Run from this folder on the server: see docs/deploy.md. Settings come from .env (copy .env.example).
+services:
+  graphhopper:
+    image: israelhikingmap/graphhopper:11.0
+    container_name: strideplot-graphhopper
+    environment:
+      # 3 GB is what the import of a state needs; serving needs less. See docs/deploy.md.
+      - JAVA_OPTS=-Xmx${GH_HEAP:-3g} -Xms1g
+    volumes:
+      # The repo's config and custom model, the same ones used locally.
+      - ../../graphhopper/config.yml:/graphhopper-config/config.yml:ro
+      - ../../graphhopper/custom_models:/graphhopper-config/custom_models:ro
+      - ./gh-data:/data/gh
+      - ./region.osm.pbf:/data/region.osm.pbf:ro
+    command:
+      - -c
+      - /graphhopper-config/config.yml
+      - -i
+      - /data/region.osm.pbf
+      - -o
+      - /data/gh/graph-cache
+      - --host
+      - 0.0.0.0
+    # Not published: only Caddy reaches it.
+    expose:
+      - "8989"
+    restart: unless-stopped
+
+  caddy:
+    image: caddy:2
+    container_name: strideplot-caddy
+    ports:
+      - "80:80"
+      - "443:443"
+    environment:
+      - GH_DOMAIN=${GH_DOMAIN:?set GH_DOMAIN in .env}
+      - GH_KEY=${GH_KEY:?set GH_KEY in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - caddy-data:/data
+      - caddy-config:/config
+    depends_on:
+      - graphhopper
+    restart: unless-stopped
+
+volumes:
+  caddy-data:
+  caddy-config:

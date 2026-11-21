@@ -69,6 +69,10 @@ StridePlot (repo, package and localStorage keys: `runner-route`) is an AI-powere
 - **Run history** (`run-history.ts`): GPX imports and "Ran it" routes rasterised to ~40 m cells in the browser; only cells near the start are sent. Every route reports how much is new; "somewhere I haven't run" penalises familiar areas.
 - **Runner needs** are assessed in `orchestrator/runner-needs.ts` and surfaced as warnings and `GeneratedRoute.highlights`.
 
+### Deployment
+
+`docs/deploy.md`: the app on Vercel, GraphHopper on a small server behind Caddy (`deploy/graphhopper/`: HTTPS, and only requests with `?key=` matching `GRAPHHOPPER_API_KEY`). Valhalla isn't deployed.
+
 ### Routing engines
 
 - GraphHopper config lives in `graphhopper/` (`config.yml`, `custom_models/run.json`); the graph cache is in `graphhopper/data/` (gitignored). Changing `config.yml` encoded values or the region requires deleting `graphhopper/data/graph-cache` and restarting the container.

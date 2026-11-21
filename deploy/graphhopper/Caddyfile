@@ -1,0 +1,14 @@
+# HTTPS for GraphHopper (certificate from Let's Encrypt for GH_DOMAIN), open only to callers that
+# send the shared key, as the app does with GRAPHHOPPER_API_KEY (?key=...). Everything else gets 401.
+{$GH_DOMAIN} {
+	encode gzip
+
+	@authorized query key={$GH_KEY}
+	handle @authorized {
+		# GraphHopper doesn't need the key; don't pass it on.
+		uri query -key
+		reverse_proxy graphhopper:8989
+	}
+
+	respond "Unauthorized" 401
+}
