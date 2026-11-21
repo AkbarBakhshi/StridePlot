@@ -1,7 +1,17 @@
 import { create, type StateCreator } from 'zustand'
 import { createJSONStorage, persist } from 'zustand/middleware'
-import type { AvoidedSection, LiveRoute, ChatMessage, ConversationTurn, ParsedRouteRequest } from './types'
-import { parseAndGeocode, generateRoute, reverseGeocode } from './api'
+import type {
+  AddStopResponse,
+  AvoidedSection,
+  ChatMessage,
+  ConversationTurn,
+  GenerateRouteRequest,
+  LiveRoute,
+  ParsedRouteRequest,
+  StopPlace,
+} from './types'
+import { addStop, parseAndGeocode, generateRoute, reverseGeocode } from './api'
+import { formatDistance, formatMarker } from './units'
 import { snapshotConversation, type ConversationSnapshot, type SavedRouteRequest } from './chat-history'
 import { useChatHistoryStore } from './chat-history-store'
 import { leadCaveats, routeNotes } from './orchestrator/runner-needs'
@@ -67,6 +77,11 @@ interface AppState {
   pinnedStart: { lat: number; lng: number } | null
   /** The point on the route under the cursor on the elevation chart. */
   hoverPoint: { lat: number; lng: number } | null
+  /**
+   * Stops the runner added to the route on the map, and the route before them, so any one
+   * can be taken off again. Only applies while `routeId` is the route on the map.
+   */
+  stopEdit: { routeId: string; base: LiveRoute; stops: StopPlace[] } | null
 
   submitPrompt: (prompt: string) => Promise<void>
   /** Stop the request in flight and hand the prompt back for editing. */
@@ -88,7 +103,15 @@ interface AppState {
   setHome: (lat: number, lng: number) => void
   setMapCenter: (center: { lat: number; lng: number }) => void
   setPinnedStart: (start: { lat: number; lng: number } | null) => void
+  /** "Start runs here" on the map: re-plan the run on the map from there, or say the next one will start there. */
+  startFromPin: (start: { lat: number; lng: number }) => Promise<void>
   setHoverPoint: (point: { lat: number; lng: number } | null) => void
+  /** The route on the map with a side trip to `stop`, without applying it. */
+  previewStop: (stop: StopPlace) => Promise<AddStopResponse>
+  /** Put a previewed route with an added stop on the map. */
+  applyStop: (stop: StopPlace, preview: AddStopResponse) => void
+  /** Take an added stop off the route again. */
+  removeAddedStop: (index: number) => Promise<void>
 }
 
 function makeId(): string {
@@ -105,6 +128,7 @@ function blankConversation() {
     lastRequest: null,
     routeVariation: 0,
     avoidedSections: [] as AvoidedSection[],
+    stopEdit: null,
     draftPrompt: null,
     hoverPoint: null,
     loadingPhase: 'idle' as const,
@@ -140,6 +164,25 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
       loadingPipelineStep: null,
       loadingPipelineDetail: '',
     }))
+
+  /** What /api/generate-route was sent for the route on the map, so it can be judged the same way again. */
+  const routeRequest = (parsed: ParsedRouteRequest, request: LastRouteRequest): GenerateRouteRequest => {
+    const profile = useProfileStore.getState()
+    const reachMiles = planDistance(parsed.distance).maxMiles
+    const familiarCells = profile.familiarCellsNear(request.start, (reachMiles * 0.6 + 1) * METERS_PER_MILE)
+    return {
+      parsed: parsed as unknown as Record<string, unknown>,
+      start: request.start,
+      geocoded_constraints: request.geocoded_constraints,
+      interpretation: request.interpretation,
+      variation: get().routeVariation,
+      avoid_lines: get().avoidedSections,
+      familiar_cells: familiarCells.length > 0 ? familiarCells : undefined,
+      end: request.end ?? undefined,
+      pace_minutes_per_mile: profile.pace,
+      units: profile.units,
+    }
+  }
 
   /** Generate with the runner's map edits applied, then show the result in the chat. */
   const generateAndPresent = async (options: {
@@ -233,6 +276,95 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
     avoidedSections: [],
     pinnedStart: null,
     hoverPoint: null,
+    stopEdit: null,
+
+    previewStop: async (stop) => {
+      const { currentRoute, lastParsed, lastRequest, stopEdit } = get()
+      if (!currentRoute || !lastParsed || !lastRequest) {
+        return { success: false, error: 'Stops can be added to routes planned in this chat.' }
+      }
+      const added = stopEdit?.routeId === currentRoute.id ? stopEdit.stops : []
+      if (added.some((s) => s.lat === stop.lat && s.lng === stop.lng)) {
+        return { success: false, error: 'That stop is already on the route.' }
+      }
+      return addStop({ request: routeRequest(lastParsed, lastRequest), route: currentRoute, stop }).catch((error) => ({
+        success: false,
+        error: friendlyError(error),
+      }))
+    },
+
+    applyStop: (stop, preview) => {
+      const { currentRoute, stopEdit } = get()
+      if (!currentRoute || !preview.route) return
+      const editing = stopEdit?.routeId === currentRoute.id
+      const base = editing ? stopEdit.base : currentRoute
+      const stops = [...(editing ? stopEdit.stops : []), stop]
+      // Named after the option it came from, so the map and the option list treat it as that option.
+      const route = { ...preview.route, id: `${base.id}+${stops.length}` }
+      const units = useProfileStore.getState().units
+      const at = route.pois?.find((p) => p.type === stop.type && p.lat === stop.lat && p.lng === stop.lng)?.mile
+      const change = preview.added_miles ?? route.distance_miles - currentRoute.distance_miles
+      const content =
+        `Added the ${stop.type === 'water' ? 'water fountain' : 'restroom'}${at != null ? ` at ${formatMarker(at, units)}` : ''}: ` +
+        `${change >= 0 ? '+' : '−'}${formatDistance(Math.abs(change), units)}, now ${formatDistance(route.distance_miles, units)}.` +
+        (preview.distance_note ? ` That's ${preview.distance_note.replace(/^[^,]+, /, '')}.` : '')
+      set((s) => ({
+        currentRoute: route,
+        routeAlternatives: s.routeAlternatives.map((r) => (r.id === currentRoute.id ? route : r)),
+        routeHistory: [...s.routeHistory, route],
+        stopEdit: { routeId: route.id, base, stops },
+        messages: [
+          ...s.messages,
+          {
+            id: makeId(),
+            role: 'assistant',
+            content,
+            timestamp: Date.now(),
+            routeId: route.id,
+            routeFacts: buildRouteFacts(route, s.lastRequest?.start_name ?? null),
+          },
+        ],
+      }))
+    },
+
+    removeAddedStop: async (index) => {
+      const { currentRoute, stopEdit, lastParsed, lastRequest } = get()
+      if (!currentRoute || stopEdit?.routeId !== currentRoute.id || !lastParsed || !lastRequest) return
+      const removed = stopEdit.stops[index]
+      const remaining = stopEdit.stops.filter((_, i) => i !== index)
+      // The route without the stop is the one before any stop, with the others added again.
+      let route = stopEdit.base
+      let distanceNote: string | undefined
+      for (const stop of remaining) {
+        const result = await addStop({ request: routeRequest(lastParsed, lastRequest), route, stop }).catch(() => null)
+        if (!result?.success || !result.route) {
+          get().postNote("I couldn't take that stop off just now. Try again.")
+          return
+        }
+        route = { ...result.route, id: `${stopEdit.base.id}+${remaining.indexOf(stop) + 1}` }
+        distanceNote = result.distance_note
+      }
+      const units = useProfileStore.getState().units
+      const content =
+        `Took the ${removed.type === 'water' ? 'water fountain' : 'restroom'} off the route: now ${formatDistance(route.distance_miles, units)}.` +
+        (distanceNote ? ` That's ${distanceNote.replace(/^[^,]+, /, '')}.` : '')
+      set((s) => ({
+        currentRoute: route,
+        routeAlternatives: s.routeAlternatives.map((r) => (r.id === currentRoute.id ? route : r)),
+        stopEdit: remaining.length > 0 ? { routeId: route.id, base: stopEdit.base, stops: remaining } : null,
+        messages: [
+          ...s.messages,
+          {
+            id: makeId(),
+            role: 'assistant',
+            content,
+            timestamp: Date.now(),
+            routeId: route.id,
+            routeFacts: buildRouteFacts(route, s.lastRequest?.start_name ?? null),
+          },
+        ],
+      }))
+    },
 
     postNote: (content) =>
       set((s) => ({
@@ -657,6 +789,56 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
 
     setPinnedStart: (start) => set({ pinnedStart: start }),
 
+    startFromPin: async (start) => {
+      const { lastParsed, lastRequest, currentRoute, routeVariation, loadingPhase } = get()
+      if (loadingPhase === 'parsing' || loadingPhase === 'generating') return
+      set({ pinnedStart: start })
+      if (!currentRoute || !lastParsed || !lastRequest) {
+        set((s) => ({
+          messages: [
+            ...s.messages,
+            {
+              id: makeId(),
+              role: 'assistant',
+              content:
+                "Got it — I'll start your runs from the pin you dropped. Describe the run you want, e.g. \"5 miles on trails\".",
+              timestamp: Date.now(),
+            },
+          ],
+          promptFocusToken: s.promptFocusToken + 1,
+        }))
+        return
+      }
+
+      set((s) => ({
+        messages: [
+          ...s.messages,
+          { id: makeId(), role: 'user', content: 'Start this run from the pin I dropped', timestamp: Date.now() },
+          { id: makeId(), role: 'assistant', content: '', timestamp: Date.now(), isTyping: true },
+        ],
+        loadingPhase: 'generating',
+        loadingPipelineStep: 'route',
+        loadingPipelineDetail: 'Re-planning the run from your pin…',
+      }))
+      const controller = new AbortController()
+      activeRequest = { controller, prompt: null }
+      try {
+        // The same run, from the pin: places, roads to avoid and stops still apply.
+        await generateAndPresent({
+          parsed: { ...lastParsed, start_location: { type: 'current' } },
+          request: { ...lastRequest, start, start_name: 'the pin you dropped' },
+          variation: routeVariation,
+          signal: controller.signal,
+          messagePrefix: 'Starting near the pin you dropped. ',
+        })
+      } catch (error) {
+        if (isAbort(error)) return
+        failWith(friendlyError(error))
+      } finally {
+        if (activeRequest?.controller === controller) activeRequest = null
+      }
+    },
+
     setHoverPoint: (point) => set({ hoverPoint: point }),
   }
 }
@@ -678,6 +860,7 @@ export const useAppStore = create<AppState>()(
       routeVariation: s.routeVariation,
       avoidedSections: s.avoidedSections,
       pinnedStart: s.pinnedStart,
+      stopEdit: s.stopEdit,
     }),
   })
 )

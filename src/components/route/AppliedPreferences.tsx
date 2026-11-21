@@ -1,10 +1,11 @@
 'use client'
 
-import { Ban, Footprints, Heart, MapPin, MapPinOff, X } from 'lucide-react'
+import { Ban, Droplet, Footprints, Heart, MapPin, MapPinOff, Toilet, X } from 'lucide-react'
 import { SURFACE_LABELS } from '@/lib/mapbox'
 import { useAppStore } from '@/lib/store'
 import { useProfileStore } from '@/lib/profile-store'
 import { applyStandingPreferences, NO_STANDING_PREFERENCES } from '@/lib/standing-preferences'
+import { formatMarker } from '@/lib/units'
 
 function surfacePlural(surface: string): string {
   if (surface === 'residential') return 'residential streets'
@@ -21,6 +22,11 @@ export function AppliedPreferences() {
   const clearRunHistory = useProfileStore((s) => s.clearRunHistory)
   const standing = useProfileStore((s) => s.standingPreferences)
   const forgetPreference = useProfileStore((s) => s.forgetPreference)
+  const currentRoute = useAppStore((s) => s.currentRoute)
+  const stopEdit = useAppStore((s) => s.stopEdit)
+  const removeAddedStop = useAppStore((s) => s.removeAddedStop)
+  const units = useProfileStore((s) => s.units)
+  const addedStops = currentRoute && stopEdit?.routeId === currentRoute.id ? stopEdit.stops : []
 
   const remembered = [
     ...standing.avoid_roads.map((road) => ({ item: road, label: `Never ${road}`, icon: <Ban className="h-3 w-3 text-red-600" /> })),
@@ -47,7 +53,7 @@ export function AppliedPreferences() {
     }
   }
 
-  if (avoidedSections.length === 0 && runs === 0 && remembered.length === 0 && !pinnedStart) return null
+  if (avoidedSections.length === 0 && runs === 0 && remembered.length === 0 && !pinnedStart && addedStops.length === 0) return null
 
   return (
     <div className="flex flex-wrap items-center gap-1.5 px-4 pt-2 text-xs">
@@ -78,6 +84,25 @@ export function AppliedPreferences() {
           }}
         />
       )}
+      {addedStops.map((stop, index) => {
+        const mile = currentRoute?.pois?.find((p) => p.type === stop.type && p.lat === stop.lat && p.lng === stop.lng)?.mile
+        const what = stop.type === 'water' ? 'Water' : 'Restroom'
+        return (
+          <Chip
+            key={`${stop.lat},${stop.lng}`}
+            icon={
+              stop.type === 'water' ? (
+                <Droplet className="h-3 w-3 text-sky-600" />
+              ) : (
+                <Toilet className="h-3 w-3 text-purple-600" />
+              )
+            }
+            label={`${what} added${mile != null ? ` at ${formatMarker(mile, units)}` : ''}`}
+            title="Added from the map. Remove it to take the side trip off the route."
+            onRemove={() => void removeAddedStop(index)}
+          />
+        )
+      })}
       {avoidedSections.map((section) => (
         <Chip
           key={section.id}

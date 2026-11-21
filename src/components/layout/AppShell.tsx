@@ -41,8 +41,11 @@ export function AppShell({ coverage }: { coverage?: string }) {
   const loadingPhase = useAppStore((s) => s.loadingPhase)
   const avoidedSections = useAppStore((s) => s.avoidedSections)
   const avoidSection = useAppStore((s) => s.avoidSection)
+  const previewStop = useAppStore((s) => s.previewStop)
+  const applyStop = useAppStore((s) => s.applyStop)
+  const canAddStops = useAppStore((s) => s.lastRequest != null && s.loadingPhase !== 'generating' && s.loadingPhase !== 'parsing')
   const pinnedStart = useAppStore((s) => s.pinnedStart)
-  const setPinnedStart = useAppStore((s) => s.setPinnedStart)
+  const startFromPin = useAppStore((s) => s.startFromPin)
   const hoverPoint = useAppStore((s) => s.hoverPoint)
   const loadingPipelineDetail = useAppStore((s) => s.loadingPipelineDetail)
   const isUpdatingRoute = loadingPhase === 'parsing' || loadingPhase === 'generating'
@@ -159,8 +162,11 @@ export function AppShell({ coverage }: { coverage?: string }) {
         alternatives={routeAlternatives}
         onSelectAlternative={selectRoute}
         pinnedStart={pinnedStart}
-        onPickStart={setPinnedStart}
+        onPickStart={startFromPin}
+        pickStartLabel={currentRoute ? 'Start this run here' : 'Start runs here'}
         hoverPoint={hoverPoint}
+        onPreviewStop={currentRoute && canAddStops ? previewStop : undefined}
+        onAddStop={applyStop}
       />
       <MapControls onRecenter={handleRecenter} hasRoute={!!currentRoute} />
     </>

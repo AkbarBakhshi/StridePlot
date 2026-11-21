@@ -1,4 +1,6 @@
 import type {
+  AddStopRequest,
+  AddStopResponse,
   ConversationTurn,
   GenerateRouteRequest,
   GenerateRouteResponse,
@@ -118,6 +120,19 @@ export async function generateRoute(
   }
 
   return res.json()
+}
+
+/** The route with a side trip to a stop the runner picked on the map (priced before it's applied). */
+export async function addStop(body: AddStopRequest, signal?: AbortSignal): Promise<AddStopResponse> {
+  const res = await fetch('/api/add-stop', {
+    signal,
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+  const data = (await res.json().catch(() => ({}))) as AddStopResponse
+  if (!res.ok && !data.error) return { success: false, error: `Adding the stop failed: ${res.status}` }
+  return data
 }
 
 export async function createSharedRoute(

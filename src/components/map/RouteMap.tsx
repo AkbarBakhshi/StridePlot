@@ -9,7 +9,7 @@ import type {
   MapMouseEvent,
   Popup,
 } from 'maplibre-gl'
-import type { AvoidedSection, LiveRoute, RoutePoiType } from '@/lib/types'
+import type { AddStopResponse, AvoidedSection, LiveRoute, RoutePoiType, StopPlace } from '@/lib/types'
 import { surfaceColors, SURFACE_LABELS, SURFACE_PATTERNS, DEFAULT_CENTER, DEFAULT_ZOOM } from '@/lib/mapbox'
 import { ensurePoiImages, poiIconUrl, POI_TYPES } from '@/lib/map-symbols'
 import { resolveMapStyle } from '@/lib/dark-map-style'
@@ -21,6 +21,15 @@ const POI_SOURCE_ID = 'route-pois-source'
 const POI_MAJOR_LAYER_ID = 'route-pois-major'
 const POI_CROSSINGS_LAYER_ID = 'route-pois-crossings'
 const POI_LAYER_IDS = [POI_CROSSINGS_LAYER_ID, POI_MAJOR_LAYER_ID]
+/** Water and restrooms near the route that the runner can add. Shares the POI prefix, so clicks on it are for it. */
+const NEARBY_SOURCE_ID = 'route-pois-nearby-source'
+const NEARBY_LAYER_ID = 'route-pois-nearby'
+const NO_NEARBY_STOPS: NonNullable<LiveRoute['nearby_stops']> = []
+
+/** "490 ft" or "150 m" off the route. */
+function offRoute(meters: number, unit: DistanceUnit): string {
+  return unit === 'km' ? `${Math.round(meters / 10) * 10} m` : `${Math.round((meters * 3.28084) / 10) * 10} ft`
+}
 
 const POI_LABELS: Record<RoutePoiType, string> = {
   traffic_signal: 'Traffic light',
@@ -55,8 +64,14 @@ interface Props {
   pinnedStart?: { lat: number; lng: number } | null
   /** Called when the runner picks "Start runs here" on an empty part of the map. */
   onPickStart?: (start: { lat: number; lng: number }) => void
+  /** The button's text: "Start this run here" when picking re-plans the route on the map. */
+  pickStartLabel?: string
   /** A point on the route to highlight: where the cursor is on the elevation chart. */
   hoverPoint?: { lat: number; lng: number } | null
+  /** Prices a side trip to a nearby water fountain or restroom without applying it. */
+  onPreviewStop?: (stop: StopPlace) => Promise<AddStopResponse>
+  /** Puts a priced side trip on the route. */
+  onAddStop?: (stop: StopPlace, preview: AddStopResponse) => void
 }
 
 /** A single dot the map keeps on top: add it, move it, or take it away. */
@@ -173,7 +188,10 @@ export function RouteMap({
   onSelectAlternative,
   pinnedStart,
   onPickStart,
+  pickStartLabel = 'Start runs here',
   hoverPoint,
+  onPreviewStop,
+  onAddStop,
 }: Props) {
   const containerRef = useRef<HTMLDivElement>(null)
   const mapRef = useRef<MapLibreMap | null>(null)
@@ -184,6 +202,15 @@ export function RouteMap({
   const bottomInsetRef = useRef(bottomInset)
   const onSelectAlternativeRef = useRef(onSelectAlternative)
   const onPickStartRef = useRef(onPickStart)
+  const pickStartLabelRef = useRef(pickStartLabel)
+  const onPreviewStopRef = useRef(onPreviewStop)
+  const onAddStopRef = useRef(onAddStop)
+  /** Bumped on each stop clicked, so a slow answer for an earlier one is dropped. */
+  const previewTokenRef = useRef(0)
+  /** The runner's choice in the legend; until they make one, nearby stops show when a requested stop is missing. */
+  const [nearbyChoice, setNearbyChoice] = useState<boolean | null>(null)
+  const nearbyStops = route?.nearby_stops ?? NO_NEARBY_STOPS
+  const showNearby = nearbyStops.length > 0 && (nearbyChoice ?? (route?.missing_stops?.length ?? 0) > 0)
   /** The route last framed, so picking another option of the same request doesn't move the map. */
   const framedRef = useRef<string | null>(null)
   const appliedStyleRef = useRef<string | null>(null)
@@ -208,7 +235,13 @@ export function RouteMap({
 
   useEffect(() => {
     onPickStartRef.current = onPickStart
-  }, [onPickStart])
+    pickStartLabelRef.current = pickStartLabel
+  }, [onPickStart, pickStartLabel])
+
+  useEffect(() => {
+    onPreviewStopRef.current = onPreviewStop
+    onAddStopRef.current = onAddStop
+  }, [onPreviewStop, onAddStop])
 
   // A click on the bare map offers to start runs there.
   useEffect(() => {
@@ -223,7 +256,7 @@ export function RouteMap({
       const { lat, lng } = e.lngLat
       const button = document.createElement('button')
       button.type = 'button'
-      button.textContent = 'Start runs here'
+      button.textContent = pickStartLabelRef.current
       button.className = 'rounded-md bg-green-600 px-2 py-1 text-xs font-medium text-white hover:bg-green-700'
       button.addEventListener('click', () => {
         sectionPopupRef.current?.remove()
@@ -390,6 +423,7 @@ export function RouteMap({
         id === 'start-dot' ||
         id === 'route-arrows-layer' ||
         id === AVOIDED_LAYER_ID ||
+        id === NEARBY_LAYER_ID ||
         POI_LAYER_IDS.includes(id)
       ) {
         if (map.getLayer(id)) map.removeLayer(id)
@@ -406,6 +440,7 @@ export function RouteMap({
         id === 'start-source' ||
         id === 'route-arrows-source' ||
         id === AVOIDED_SOURCE_ID ||
+        id === NEARBY_SOURCE_ID ||
         id === POI_SOURCE_ID
       ) {
         if (map.getSource(id)) map.removeSource(id)
@@ -588,7 +623,7 @@ export function RouteMap({
       const segment = segmentAt(e)
       if (!segment || !sectionPopupRef.current || !onAvoidSectionRef.current) return
       // A tap on a water, restroom or crossing dot is for the dot.
-      if (map.queryRenderedFeatures(e.point).some((f) => POI_LAYER_IDS.includes(f.layer.id))) return
+      if (map.queryRenderedFeatures(e.point).some((f) => [...POI_LAYER_IDS, NEARBY_LAYER_ID].includes(f.layer.id))) return
       popupRef.current?.remove()
       const { name, surfaceLabel } = segment
       const geometry = features[segment.index]?.geometry
@@ -709,6 +744,98 @@ export function RouteMap({
       }
     }
 
+    if (showNearby) {
+      map.addSource(NEARBY_SOURCE_ID, {
+        type: 'geojson',
+        data: {
+          type: 'FeatureCollection',
+          features: nearbyStops.map((stop) => ({
+            type: 'Feature',
+            geometry: { type: 'Point', coordinates: [stop.lng, stop.lat] },
+            properties: {
+              ...stop,
+              label: `${POI_LABELS[stop.type]}${stop.name ? `: ${stop.name}` : ''} · ${offRoute(stop.off_route_m, units)} off the route`,
+            },
+          })),
+        },
+      })
+      // Faded, so they read as "could add" next to the stops the route passes.
+      map.addLayer({
+        id: NEARBY_LAYER_ID,
+        type: 'symbol',
+        source: NEARBY_SOURCE_ID,
+        layout: {
+          'icon-image': ['concat', 'poi-', ['get', 'type']],
+          'icon-size': 0.85,
+          'icon-allow-overlap': true,
+          'icon-ignore-placement': true,
+        },
+        paint: { 'icon-opacity': 0.6 },
+      })
+      listen('mouseenter', NEARBY_LAYER_ID, (e) => {
+        map.getCanvas().style.cursor = 'pointer'
+        const label = e.features?.[0]?.properties?.label
+        if (label && popupRef.current && !sectionPopupRef.current?.isOpen()) {
+          popupRef.current.setLngLat(e.lngLat).setText(`${label} — click to add`).addTo(map)
+        }
+      })
+      listen('mouseleave', NEARBY_LAYER_ID, () => {
+        map.getCanvas().style.cursor = ''
+        popupRef.current?.remove()
+      })
+      listen('click', NEARBY_LAYER_ID, (e) => {
+        const props = e.features?.[0]?.properties
+        if (!props || !sectionPopupRef.current) return
+        e.originalEvent.stopPropagation()
+        popupRef.current?.remove()
+        const stop: StopPlace = {
+          type: props.type === 'water' ? 'water' : 'restroom',
+          lat: Number(props.lat),
+          lng: Number(props.lng),
+          ...(props.name ? { name: String(props.name) } : {}),
+        }
+        const content = document.createElement('div')
+        content.className = 'max-w-[15rem] text-sm'
+        const title = document.createElement('strong')
+        title.textContent = `${POI_LABELS[stop.type]}${stop.name ? `: ${stop.name}` : ''}`
+        const where = document.createElement('div')
+        where.className = 'text-xs opacity-70'
+        where.textContent = `${offRoute(Number(props.off_route_m), units)} off the route, near ${formatMarker(Number(props.mile), units)}`
+        const status = document.createElement('div')
+        status.className = 'mt-1.5 text-xs'
+        status.setAttribute('role', 'status')
+        status.textContent = onPreviewStopRef.current ? 'Working out the detour…' : 'Stops can be added to routes planned in this chat.'
+        content.append(title, where, status)
+        sectionPopupRef.current.setLngLat([stop.lng, stop.lat]).setDOMContent(content).addTo(map)
+
+        const token = ++previewTokenRef.current
+        onPreviewStopRef.current?.(stop).then((preview) => {
+          if (token !== previewTokenRef.current || !sectionPopupRef.current?.isOpen()) return
+          if (!preview.success || !preview.route) {
+            status.textContent = preview.error ?? "I couldn't find a way there from the route."
+            return
+          }
+          const change = preview.added_miles ?? 0
+          status.textContent = `${change >= 0 ? '+' : '−'}${formatDistance(Math.abs(change), units)} → ${formatDistance(preview.route.distance_miles, units)} total`
+          if (preview.distance_note) {
+            const note = document.createElement('div')
+            note.className = 'mt-1 rounded bg-amber-100 px-1.5 py-1 text-xs text-amber-900 dark:bg-amber-900/40 dark:text-amber-100'
+            note.textContent = `That's ${preview.distance_note.replace(/^[^,]+, /, '')}.`
+            content.append(note)
+          }
+          const button = document.createElement('button')
+          button.type = 'button'
+          button.textContent = 'Add to route'
+          button.className = 'mt-2 w-full rounded-md bg-green-600 px-2 py-1 text-xs font-medium text-white hover:bg-green-700'
+          button.addEventListener('click', () => {
+            sectionPopupRef.current?.remove()
+            onAddStopRef.current?.(stop, preview)
+          })
+          content.append(button)
+        })
+      })
+    }
+
     const markers = mileMarkers(route, units)
     if (markers.length > 0) {
       map.addSource('mile-markers-source', {
@@ -781,7 +908,8 @@ export function RouteMap({
     // Fit bounds using bbox — over every option, once per request, so choosing between
     // them doesn't move the map.
     const shown = alternatives.some((option) => option.id === route.id) ? alternatives : [route]
-    const frameKey = shown.map((option) => option.id).join('|')
+    // A route with stops added keeps its option's id before the '+', so adding one doesn't move the map.
+    const frameKey = shown.map((option) => option.id.split('+')[0]).join('|')
     const bbox: [number, number, number, number] = [
       Math.min(...shown.map((option) => option.bbox[0])),
       Math.min(...shown.map((option) => option.bbox[1])),
@@ -820,7 +948,7 @@ export function RouteMap({
       for (const { event, layerId, handler } of layerListenersRef.current) map.off(event, layerId, handler)
       layerListenersRef.current = []
     }
-  }, [route, alternatives, avoidedSections, isLoaded, dark, colors, units])
+  }, [route, alternatives, avoidedSections, isLoaded, dark, colors, units, showNearby, nearbyStops])
 
   return (
     <div className="relative h-full w-full">
@@ -853,6 +981,23 @@ export function RouteMap({
               </li>
             ))}
           </ul>
+          {nearbyStops.length > 0 && (
+            <button
+              type="button"
+              aria-pressed={showNearby}
+              onClick={() => setNearbyChoice(!showNearby)}
+              className="mt-2.5 flex w-full items-center justify-between gap-2 rounded-md border border-white/20 px-2 py-1 text-left text-xs text-white/90 hover:bg-white/10"
+            >
+              <span>
+                {showNearby ? 'Hide' : 'Show'} nearby water &amp; restrooms ({nearbyStops.length})
+              </span>
+            </button>
+          )}
+          {showNearby && (
+            <p className="mt-1 max-w-48 text-[0.7rem] leading-snug text-white/70">
+              Faded icons are off the route. Click one to add it.
+            </p>
+          )}
           {poiTypes.length > 0 && (
             <>
               <p className="mb-1.5 mt-2.5 text-[0.7rem] font-semibold uppercase tracking-wider text-white/70">
