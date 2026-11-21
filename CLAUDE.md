@@ -34,7 +34,9 @@ Optional:
 - `VALHALLA_URL` (default `http://localhost:8002`)
 - `OVERPASS_URL` — OSM Overpass endpoint, only used when the local data files are missing (default public `overpass-api.de`, which is often down)
 - `AMENITIES_FILE`, `SHADE_FILE`, `NAMED_LINES_FILE`, `LIT_FILE`, `COVERAGE_FILE` — override the `data/` file locations
-- `RATE_LIMIT` (`on` / `off`; default on in production only), `PARSE_DAILY_LIMIT` (default 2000), `ROUTE_DAILY_LIMIT` (default 3000), and `UPSTASH_REDIS_REST_URL` / `_TOKEN` or `KV_REST_API_URL` / `_TOKEN` — API rate limits (`src/lib/api-guard.ts`); counts live in Upstash Redis when set, else in memory
+- `RATE_LIMIT` (`on` / `off`; default on in production only), `PARSE_DAILY_LIMIT` (default 2000), `ROUTE_DAILY_LIMIT` (default 3000) — API rate limits (`src/lib/api-guard.ts`)
+- `UPSTASH_REDIS_REST_URL` / `_TOKEN` or `KV_REST_API_URL` / `_TOKEN` — Upstash Redis (`src/lib/redis.ts`) for rate-limit counts and share links; both fall back to memory without it
+- `SHARE_TTL_DAYS` — how long share links last (default 30)
 - `NEXT_PUBLIC_DEFAULT_CENTER` — `"lng,lat"` the map opens on (default Fishers/Carmel, IN)
 
 Region (`.env`, written by `npm run setup-region`; read by docker compose, Next.js and the extraction script):
@@ -119,6 +121,7 @@ StridePlot (repo, package and localStorage keys: `runner-route`) is an AI-powere
 | `src/lib/scoring/detours.ts` | Finds side trips that leave a road and rejoin it shortly after |
 | `src/lib/routing/cut-route.ts` | Cuts a spur out of a route, or splits one in two, shifting mile markers and elevation |
 | `src/lib/api-guard.ts` | Rate limits per caller and per day, and request-size caps, for every API route |
+| `src/lib/shared-route-store.ts` | Share links in Redis (30 days) or memory, and what a shareable route must look like |
 | `src/app/api/add-stop/route.ts` | Side trip to a water fountain or restroom picked on the map |
 | `src/lib/road-names.ts` | Road-name matching: county roads, route numbers, directions, abbreviations |
 | `src/lib/scoring/avoided-sections.ts` | How far a route runs along marked sections / avoided roads |

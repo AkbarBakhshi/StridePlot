@@ -15,13 +15,17 @@ browser ──> Vercel (Next.js) ──HTTPS + ?key=──> your server: Caddy �
 
 ## 0. Before you go live
 
-Rate limits and size caps are built in (`src/lib/api-guard.ts`): each caller gets so many requests an hour and a day, and the parser and route generator have a daily cap for everyone. Still set a monthly **spend limit** in the Anthropic console: it's the backstop if a cap is set too high.
+Built in, and working once Redis is connected (step 4 in the Vercel section):
 
-The review backlog (`docs/review/README.md`) still lists these as blockers for a public site:
+- **Rate limits and size caps** (`src/lib/api-guard.ts`): each caller gets so many requests an hour and a day, and the parser and route generator have a daily cap for everyone.
+- **Share links** (`src/lib/shared-route-store.ts`) are stored in Redis for 30 days, so they survive deploys and open on any instance.
+
+Still set a monthly **spend limit** in the Anthropic console: it's the backstop if a cap is set too high.
+
+The review backlog (`docs/review/README.md`) still lists this as a blocker for a public site:
 
 | | What happens if you skip it | Minimum |
 |---|---|---|
-| **F-05** Share links live in memory | On Vercel each request may land on a different instance, so a share link often won't open, and every deploy clears them | Avoid the share button for now, or move links to a store (e.g. Upstash Redis / Vercel KV) |
 | **A-03** `data/` is gitignored | A deploy built from git has no local OSM data: named roads fall back to the public Overpass server (often down), and shade, lighting, coverage checks and water/restroom stops are skipped | Step 3 below |
 
 ## 1. Rent a server for GraphHopper
@@ -95,15 +99,20 @@ The API routes read `data/` (about 20 MB, built by `npm run extract-osm-data`), 
    | `NEXT_PUBLIC_DEFAULT_CENTER` | optional, `"lng,lat"` the map opens on |
 
    Not needed on Vercel: `OSM_FILE`, `OSM_REGION_URL`, `VALHALLA_URL`, `ROUTING_ENGINE`.
-   Optional, for the rate limits:
+   Optional:
 
    | Name | Value |
    |---|---|
    | `PARSE_DAILY_LIMIT` | requests to the Anthropic parser per day for everyone together (default 2000) |
    | `ROUTE_DAILY_LIMIT` | route plans per day for everyone together (default 3000) |
    | `RATE_LIMIT` | `off` turns the limits off (they're on in production by default) |
+   | `SHARE_TTL_DAYS` | how long a share link lasts (default 30) |
 
-4. **Rate-limit storage:** Vercel → Storage (or Marketplace) → **Upstash for Redis** → create a free database and connect it to the project. It adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` / `_TOKEN`), which the app reads. Without it the limits are kept per serverless instance, so a determined caller gets more than the limit. Redeploy after connecting it.
+4. **Redis, for rate limits and share links:** Vercel → Storage (or Marketplace) → **Upstash for Redis** → create a database (the free plan is enough: a shared route is about 50 KB for 6 mi, and links expire) and **connect it to this project** for Production and Preview. It adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` / `_TOKEN`), which the app reads. Redeploy after connecting it. Without Redis the app still runs, but:
+   - rate limits are counted per serverless instance, so a determined caller gets more than the limit;
+   - share links live in one instance's memory: they often won't open and every deploy clears them. The Vercel logs say `No Upstash Redis configured` when this is the case.
+
+   To use Redis locally too, copy the two variables into `.env.local`.
 5. **Function region** (Settings → Functions): **Washington, D.C. (iad1)**, or whichever is closest to your server.
 6. **Deploy.** Later pushes to `main` deploy automatically.
 
@@ -118,7 +127,9 @@ The slow API routes allow 60 s (`maxDuration`); planning a route takes 2–6 s w
 - Open the site, drop a pin, ask for "5 miles on greenways".
 - Vercel → the deployment → **Logs**: errors from `/api/generate-route` mean GraphHopper isn't reachable (check `GRAPHHOPPER_URL`, the key, and `docker compose ps` on the server); `[amenities] … not found` or Overpass errors mean `data/` didn't ship (step 3).
 - A route far outside Indiana should be refused with "the map covers Indiana".
-- Limits: `curl -X POST https://<your site>/api/generate-route -d '{}'` 41 times in an hour; the 41st answers 429 with a `Retry-After` header. With Upstash connected, its dashboard shows `strideplot:rl:*` keys.
+- Limits: `curl -X POST https://<your site>/api/generate-route -d '{}'` 41 times in an hour; the 41st answers 429 with a `Retry-After` header. With Upstash connected, its data browser shows `strideplot:rl:*` keys.
+- Share links: press **Share** on a route, open the link in a private window, then redeploy and open it again: it should still load. Upstash shows a `strideplot:share:<id>` key with a 30-day expiry. A broken link says "That shared route has expired or the link is incomplete." in the chat.
+- No `No Upstash Redis configured` warnings in the Vercel logs.
 
 ## 7. Custom domain (optional)
 

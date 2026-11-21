@@ -1,6 +1,7 @@
 import { NextResponse } from 'next/server'
 import { Ratelimit } from '@upstash/ratelimit'
-import { Redis } from '@upstash/redis'
+import type { Redis } from '@upstash/redis'
+import { getRedis, REDIS_PREFIX } from './redis'
 
 /**
  * Rate limits and size caps for the API routes (review item A-01). Each route allows so many
@@ -66,7 +67,8 @@ export const LIMITS = {
   addStop: { name: 'add-stop', perCaller: [{ max: 60, windowSeconds: HOUR }], maxBodyBytes: 2_000_000 },
   /** Mapbox lookups. */
   geocode: { name: 'geocode', perCaller: [{ max: 40, windowSeconds: HOUR }], maxBodyBytes: 100_000 },
-  shareCreate: { name: 'share-create', perCaller: [{ max: 20, windowSeconds: HOUR }], maxBodyBytes: 2_000_000 },
+  /** A stored route is ~50 KB for 6 mi; 1 MB is a very long run, and Upstash's request limit. */
+  shareCreate: { name: 'share-create', perCaller: [{ max: 20, windowSeconds: HOUR }], maxBodyBytes: 1_000_000 },
   shareRead: { name: 'share-read', perCaller: [{ max: 120, windowSeconds: HOUR }], maxBodyBytes: 0 },
   /** The Valhalla route endpoint, kept for comparison. */
   valhallaRoute: { name: 'valhalla-route', perCaller: [{ max: 20, windowSeconds: HOUR }], maxBodyBytes: 100_000 },
@@ -124,7 +126,7 @@ function upstashCounter(redis: Redis): Counter {
           redis,
           limiter: Ratelimit.slidingWindow(max, `${windowSeconds} s`),
           // One prefix per window, so an hourly and a daily count for the same caller don't share keys.
-          prefix: `strideplot:rl:${id}`,
+          prefix: `${REDIS_PREFIX}:rl:${id}`,
         })
         limiters.set(id, limiter)
       }
@@ -138,10 +140,9 @@ let counter: Counter | null = null
 
 function sharedCounter(): Counter {
   if (counter) return counter
-  const url = process.env.UPSTASH_REDIS_REST_URL ?? process.env.KV_REST_API_URL
-  const token = process.env.UPSTASH_REDIS_REST_TOKEN ?? process.env.KV_REST_API_TOKEN
-  if (url && token) {
-    counter = upstashCounter(new Redis({ url, token }))
+  const redis = getRedis()
+  if (redis) {
+    counter = upstashCounter(redis)
   } else {
     if (process.env.NODE_ENV === 'production') {
       console.warn('[api-guard] No Upstash Redis configured: rate limits apply per server instance only.')

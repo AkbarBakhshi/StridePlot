@@ -65,12 +65,10 @@ Routes with a fountain now carry a winter caveat from November to March. The dat
 ### F-04 GPX export is bare — gap [code]
 The export bugs are fixed (see README). Still missing: waypoints for water, restrooms and turns, and a TCX or FIT course for watches.
 
-### F-05 Share links are not durable — flaw [code]
-- Routes are held in a server-memory `Map` (`shared-route-store.ts`); a restart or redeploy kills every link, and it cannot work across instances.
-- Payload validation is shallow and size is unbounded (`shared-route/route.ts:39-51`).
-- The recipient cannot refine the route: no parameters or start travel with it (`store.ts:461-471`).
-- If the recipient already has a conversation, the shared route replaces the map while the old chat stays on screen (`AppShell.tsx:63-90`).
-- A failed fetch is only logged to the console (`AppShell.tsx:74-76`).
+### F-05 Shared routes: what is left — gap [code]
+Links are durable since 2026-11-21 (Redis, 30 days; see README). Still:
+- The recipient cannot refine the route: no parameters or start travel with it (`store.ts`, `loadSharedRoute`).
+- If the recipient already has a conversation, the shared route replaces the map while the old chat stays on screen (`AppShell.tsx`, the `?route=` effect).
 
 ### F-06 Saved routes — gap [code]
 No names or notes, the same "can't refine" limit as shared routes, a cap of 20, and they exist only in one browser.
@@ -88,7 +86,7 @@ Woods count as full shade and any park as half (`extract-osm-data.mts:57-58`); s
 
 ### A-03 Deployment assumptions — flaw [code]
 - `data/` (about 20 MB) ships with the API routes (`outputFileTracingIncludes` in `next.config.ts`, since 2026-11-21) but is gitignored, so a deploy built from git has none of it unless it is committed or fetched at build time (`docs/deploy.md`). Without it, named roads fall back to Overpass and shade, lighting, coverage and stops are skipped.
-- Caches and the share store assume a single long-lived process.
+- Caches (geocoding, Overpass, the data files) are per instance: on serverless each cold instance reads `data/` again. Rate limits and share links use Redis when configured.
 - GraphHopper needs a host with a 3 GB heap.
 - `README.md` is still the create-next-app template.
 

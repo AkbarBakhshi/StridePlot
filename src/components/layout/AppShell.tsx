@@ -127,7 +127,11 @@ export function AppShell({ coverage }: { coverage?: string }) {
         loadSharedRoute(route)
       })
       .catch((error) => {
-        console.error('[shared-route]', error)
+        // An expired link is expected, not a fault: warn, and say so in the chat rather than
+        // open a blank map.
+        console.warn('[shared-route]', error)
+        const message = error instanceof Error && !/fetch|network/i.test(error.message) ? error.message : ''
+        useAppStore.getState().postNote(message || "I couldn't open that shared route. Check your connection and the link.")
       })
   }, [loadSharedRoute, mounted])
 

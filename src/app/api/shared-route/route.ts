@@ -1,7 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import { guardRequest, LIMITS, readJsonBody } from '@/lib/api-guard'
-import type { LiveRoute } from '@/lib/types'
-import { getSharedRoute, saveSharedRoute } from '@/lib/shared-route-store'
+import { getSharedRoute, isShareableRoute, saveSharedRoute } from '@/lib/shared-route-store'
 
 export async function GET(request: NextRequest) {
   const limited = await guardRequest(request, LIMITS.shareRead)
@@ -12,9 +11,18 @@ export async function GET(request: NextRequest) {
     return NextResponse.json({ success: false, error: 'Missing route id' }, { status: 400 })
   }
 
-  const route = getSharedRoute(id)
+  let route
+  try {
+    route = await getSharedRoute(id)
+  } catch (error) {
+    console.error('[shared-route] read failed', error)
+    return NextResponse.json({ success: false, error: "I couldn't open that shared route just now." }, { status: 503 })
+  }
   if (!route) {
-    return NextResponse.json({ success: false, error: 'Shared route not found' }, { status: 404 })
+    return NextResponse.json(
+      { success: false, error: 'That shared route has expired or the link is incomplete.' },
+      { status: 404 }
+    )
   }
 
   return NextResponse.json({ success: true, route })
@@ -27,27 +35,18 @@ export async function POST(request: NextRequest) {
   if ('response' in read) return read.response
   const body = read.body
 
-  if (!isLiveRoute(body.route)) {
+  if (!isShareableRoute(body.route)) {
     return NextResponse.json({ success: false, error: 'Invalid route payload' }, { status: 400 })
   }
 
-  const id = saveSharedRoute(body.route)
+  let id
+  try {
+    id = await saveSharedRoute(body.route)
+  } catch (error) {
+    console.error('[shared-route] save failed', error)
+    return NextResponse.json({ success: false, error: "I couldn't save a share link just now." }, { status: 503 })
+  }
   const url = `${request.nextUrl.origin}/?route=${encodeURIComponent(id)}`
 
   return NextResponse.json({ success: true, id, url })
-}
-
-function isLiveRoute(value: unknown): value is LiveRoute {
-  if (!value || typeof value !== 'object') return false
-
-  const route = value as Partial<LiveRoute>
-  return (
-    typeof route.id === 'string' &&
-    typeof route.distance_miles === 'number' &&
-    typeof route.estimated_minutes === 'number' &&
-    typeof route.summary === 'string' &&
-    Array.isArray(route.waypoints_used) &&
-    Array.isArray(route.bbox) &&
-    !!route.geojson
-  )
 }
