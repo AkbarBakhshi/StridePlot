@@ -24,6 +24,8 @@ function rawParse(overrides: Record<string, unknown> = {}) {
       uninterrupted_miles: 0,
       water: false,
       restroom: true,
+      restroom_stops: 2,
+      water_stops: 1,
       restroom_within_miles: 3,
       max_miles_between_water: 0,
       prefer_shade: false,
@@ -52,6 +54,9 @@ describe('normalizeParsed', () => {
       restroom_within_miles: 3,
       max_miles_between_water: null,
       prefer_lit: true,
+      // A count is kept only above one; one stop is what `restroom` / `water` say.
+      restroom_stops: 2,
+      water_stops: null,
     })
     expect(parsed.duration_minutes).toBeNull()
     expect(parsed.run_day_offset).toBeNull()

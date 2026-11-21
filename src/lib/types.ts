@@ -98,6 +98,10 @@ export interface RunnerNeeds {
   uninterrupted_miles: number | null
   water: boolean
   restroom: boolean
+  /** "Two bathroom stops" → 2; null for one. Absent on requests parsed before it existed. */
+  restroom_stops?: number | null
+  /** "Water twice" → 2; null for one. Absent on requests parsed before it existed. */
+  water_stops?: number | null
   /** "A bathroom in the first 3 miles" → 3 */
   restroom_within_miles: number | null
   /** "Water every 3 miles" → 3 */

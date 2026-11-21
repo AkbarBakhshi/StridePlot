@@ -83,6 +83,7 @@ Guidelines for extraction:
 - minimize_stops = true for "no stoplights", "uninterrupted", "don't want to stop", tempo runs, intervals, race-pace work
 - uninterrupted_miles = the length of a stop-free stretch they need (e.g. "1 mile repeats" → 1, "800s" → 0.5); 0 otherwise. Setting it implies minimize_stops = true.
 - water / restroom = they explicitly ask for drinking water or bathrooms along the way ("somewhere to refill", "need a bathroom", "water fountain"). Don't infer them from distance alone; long routes show nearby water automatically.
+- restroom_stops / water_stops = how many stops when the runner gives a number ("two bathroom stops" → restroom_stops 2, "a couple of water stops" → water_stops 2); 0 otherwise, including for a single stop. Setting one implies restroom / water = true.
 - restroom_within_miles = "bathroom in the first 3 miles" → 3, "a restroom early on" → 2 (implies restroom = true); 0 otherwise
 - max_miles_between_water = "water every 3 miles" → 3 (implies water = true); 0 otherwise
 - Don't promise a water or restroom stop in the interpretation; say you'll look for one (the app reports whether the route actually has it).

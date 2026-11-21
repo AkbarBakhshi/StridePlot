@@ -139,6 +139,14 @@ export const EXTRACT_ROUTE_PARAMS_TOOL: Anthropic.Tool = {
           },
           water: { type: 'boolean', description: 'true when the runner wants drinking water / fountains along the route' },
           restroom: { type: 'boolean', description: 'true when the runner wants restrooms along the route' },
+          restroom_stops: {
+            type: 'number',
+            description: 'How many restroom stops the runner wants when they give a number ("two bathroom stops" → 2), else 0',
+          },
+          water_stops: {
+            type: 'number',
+            description: 'How many water stops the runner wants when they give a number ("water twice" → 2), else 0',
+          },
           restroom_within_miles: {
             type: 'number',
             description: 'Mile by which the runner wants a restroom ("bathroom in the first 3 miles" → 3, "early on" → 2), else 0',
@@ -162,6 +170,8 @@ export const EXTRACT_ROUTE_PARAMS_TOOL: Anthropic.Tool = {
           'uninterrupted_miles',
           'water',
           'restroom',
+          'restroom_stops',
+          'water_stops',
           'restroom_within_miles',
           'max_miles_between_water',
           'prefer_shade',

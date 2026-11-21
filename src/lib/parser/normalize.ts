@@ -13,6 +13,7 @@ export function hasPreferenceUpdate(update: PreferenceUpdate): boolean {
  */
 export function normalizeParsed(parsed: Partial<ParsedRouteRequest>): void {
   const given = (value: unknown, least: number) => (typeof value === 'number' && value >= least ? value : null)
+  const stopCount = (value: unknown) => (typeof value === 'number' && value >= 1.5 ? Math.round(value) : null)
   const positive = (value: unknown) => (typeof value === 'number' && value > 0 ? value : undefined)
   if (parsed.start_location) {
     const { type, address, place_name } = parsed.start_location
@@ -38,6 +39,9 @@ export function normalizeParsed(parsed: Partial<ParsedRouteRequest>): void {
       uninterrupted_miles: given(parsed.runner_needs.uninterrupted_miles, 0.01),
       restroom_within_miles: given(parsed.runner_needs.restroom_within_miles, 0.01),
       max_miles_between_water: given(parsed.runner_needs.max_miles_between_water, 0.01),
+      // One stop is what `restroom` / `water` already say; only a count above one is kept.
+      restroom_stops: stopCount(parsed.runner_needs.restroom_stops),
+      water_stops: stopCount(parsed.runner_needs.water_stops),
     }
   }
   parsed.duration_minutes = given(parsed.duration_minutes, 1)
