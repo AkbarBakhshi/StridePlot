@@ -122,6 +122,12 @@ These start from `current` location, so their seeds differ from the 2026-11-15 t
 
 | Add a stop (new) | A route short of the stops asked for could only be regenerated; a restroom 150 m off the trail didn't count and couldn't be picked | Every route carries the water and restrooms within 800 m that it doesn't pass (`nearby_stops`, one per site) and the stop types it is short of (`missing_stops`). The map shows them as faded icons when a requested stop is missing, and a legend button shows or hides them for any route. Clicking one prices a side trip first ("+0.7 mi → 15.1 mi total", with a note when that's outside the distance asked for); "Add to route" applies it. `POST /api/add-stop` rebuilds the engine route from the one on the map, leaves it at the best of a few points near the stop, routes there and back with the request's custom model, and judges the result like any generated route. Added stops appear as chips and can be removed, which re-adds the others to the route as it was before |
 
+## Fixed on 2026-11-21
+
+| ID | Was | Now |
+|----|-----|-----|
+| Stops at the ends (new) | A half marathon with two restrooms from a pin beside a park's toilets passed them at mile 0 and again at the finish, counted that as two stops and said "No issues found" | A stop counts only a few miles in and before the last stretch (`stopZones` in `route-amenities.ts`: the first 20% of the run up to 3 mi, the last 10% up to 1.5 mi). A route whose only restroom or fountain is at the ends says so and ranks as missing it; loops aren't planned through stops beside the start, and those aren't offered as nearby stops to add. "A restroom in the first 2 miles" may be early, just not at the start itself. The 13.1 mi case now picks a loop with restrooms at mi 5.1 and 10.2 |
+
 ## Still open, in rough order
 
 | ID | Problem |

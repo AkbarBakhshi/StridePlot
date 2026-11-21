@@ -51,11 +51,26 @@ describe('assessRunnerNeeds', () => {
     const spread = assessRunnerNeeds(route([water(2), water(4)]), ctx({ water: true }), none)
     expect(spread.penalty).toBeLessThan(early.penalty)
     const strict = assessRunnerNeeds(
-      route([water(5.8)]),
+      route([water(5.2)]),
       ctx(readRunnerNeeds({ runner_needs: { max_miles_between_water: 2 } })),
       none
     )
     expect(strict.warnings.join()).toContain('you wanted water every 2 mi')
+  })
+
+  it("doesn't count a restroom at the start or finish as a stop on the way", () => {
+    const restroom = (mile: number): RoutePoi => ({ type: 'restroom', mile, lat: 0, lng: 0 })
+    // A 13 mi loop from a pin by a park's toilets: it passes them at mile 0 and again at the end.
+    const loop = routeFrom(walk(CARMEL, 0, 13), [restroom(0), restroom(12.8)])
+    const needs = readRunnerNeeds({ runner_needs: { restroom_stops: 2 } })
+    const atEnds = assessRunnerNeeds(loop, ctx(needs), none)
+    expect(atEnds.penalty).toBeGreaterThanOrEqual(10)
+    expect(atEnds.warnings.join()).toMatch(/The only restroom on this route is at the start or finish/)
+    const onTheWay = assessRunnerNeeds(routeFrom(walk(CARMEL, 0, 13), [restroom(0), restroom(4), restroom(9)]), ctx(needs), none)
+    expect(onTheWay.warnings).toEqual([])
+    // One wanted early may be early, just not at the start itself.
+    const early = readRunnerNeeds({ runner_needs: { restroom_within_miles: 2 } })
+    expect(assessRunnerNeeds(routeFrom(walk(CARMEL, 0, 13), [restroom(1)]), ctx(early), none).warnings).toEqual([])
   })
 
   it('wants a restroom early when asked, and says when none is reachable that early', () => {

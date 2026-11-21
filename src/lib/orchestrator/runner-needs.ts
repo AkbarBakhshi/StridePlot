@@ -1,5 +1,5 @@
 import type { RouteResult } from '../routing/route-result'
-import { countStops, longestDryStretch } from '../route-amenities'
+import { countStops, longestDryStretch, stopZones, usableStops } from '../route-amenities'
 import { stopCost, summarizeStops } from '../route-stops'
 import type { RunnerNeeds } from '../types'
 import { formatDistance, formatMarker, type DistanceUnit } from '../units'
@@ -181,15 +181,25 @@ function assessAmenities(
   let penalty = 0
   const pois = route.pois ?? []
 
+  // Only stops a few miles in and before the last stretch count (route-amenities `stopZones`).
+  const atEnds = (type: 'water' | 'restroom', early = false) => {
+    const all = pois.filter((p) => p.type === type)
+    return all.length > 0 && usableStops(all, route.distance, { early }).length === 0
+  }
+  const endsNote = (what: string, early = false) => {
+    const zones = stopZones(route.distance, { early })
+    return `The only ${what} on this route is at the start or finish (stops count after ${formatMarker(zones.start, units)} and before the last ${formatDistance(zones.finish, units)})`
+  }
+
   if (needs.water) {
-    const passes = pois.filter((p) => p.type === 'water').length
+    const passes = countStops(pois, 'water', route.distance)
     if (amenities.water === 0) {
       warnings.push('No public water fountains are mapped near here')
     } else if (passes === 0) {
       penalty += UNMET
-      warnings.push('No water fountain along this route')
+      warnings.push(atEnds('water') ? endsNote('water fountain') : 'No water fountain along this route')
     } else {
-      const stops = countStops(pois, 'water')
+      const stops = passes
       if (needs.water_stops && stops < needs.water_stops) {
         penalty += (UNMET / 2) * (needs.water_stops - stops)
         warnings.push(`Only ${stops} water stop${stops === 1 ? '' : 's'} along this route (you wanted ${needs.water_stops})`)
@@ -207,19 +217,27 @@ function assessAmenities(
   }
 
   if (needs.restroom) {
-    const firstRestroom = pois.find((p) => p.type === 'restroom')
     const within = needs.restroom_within_miles
+    // "A restroom in the first 2 miles" wants one early, so only the one at the start itself is left out.
+    const early = !!within
+    const firstRestroom = usableStops(
+      pois.filter((p) => p.type === 'restroom'),
+      route.distance,
+      { early }
+    )[0]
     if (amenities.restroom === 0) {
       warnings.push('No public restrooms are mapped near here')
     } else if (!firstRestroom) {
       penalty += UNMET
       warnings.push(
-        closest_restroom_miles != null
-          ? `No restroom along this route — the closest is ${distance(closest_restroom_miles)} away by path`
-          : 'No restroom along this route'
+        atEnds('restroom', early)
+          ? endsNote('restroom', early)
+          : closest_restroom_miles != null
+            ? `No restroom along this route — the closest is ${distance(closest_restroom_miles)} away by path`
+            : 'No restroom along this route'
       )
     } else {
-      const stops = countStops(pois, 'restroom')
+      const stops = countStops(pois, 'restroom', route.distance, { early })
       if (needs.restroom_stops && stops < needs.restroom_stops) {
         penalty += (UNMET / 2) * (needs.restroom_stops - stops)
         warnings.push(

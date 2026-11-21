@@ -99,15 +99,50 @@ function dedupeNearby(pois: RoutePoi[]): RoutePoi[] {
   )
 }
 
+/** A stop is a few miles into the run: at most this share of it, and never more than the cap. */
+const START_ZONE_SHARE = 0.2
+const START_ZONE_MAX_MILES = 3
+/** ...and not in the last stretch, where the runner is nearly done. */
+const FINISH_ZONE_SHARE = 0.1
+const FINISH_ZONE_MAX_MILES = 1.5
+/** Even a stop wanted early ("a restroom in the first 2 miles") isn't the one at the start. */
+const AT_START_MILES = 0.25
+
+/**
+ * Where along a run a water fountain or restroom doesn't count as a stop: near the start the
+ * runner has just set off (and a pin dropped by a park's toilets would otherwise give a loop
+ * two "stops", at mile 0 and at the finish), and near the finish they are nearly done.
+ * 13.1 mi: the first 2.6 mi and the last 1.3 mi. 5 mi: the first 1 mi and the last 0.5 mi.
+ */
+export function stopZones(totalMiles: number, options: { early?: boolean } = {}): { start: number; finish: number } {
+  return {
+    start: options.early ? Math.min(AT_START_MILES, totalMiles * START_ZONE_SHARE) : Math.min(START_ZONE_MAX_MILES, totalMiles * START_ZONE_SHARE),
+    finish: Math.min(FINISH_ZONE_MAX_MILES, totalMiles * FINISH_ZONE_SHARE),
+  }
+}
+
+/** The stops a runner would make on the way: not at the start or finish (`stopZones`). */
+export function usableStops<T extends { mile: number }>(pois: T[], totalMiles: number, options: { early?: boolean } = {}): T[] {
+  const zones = stopZones(totalMiles, options)
+  return pois.filter((poi) => poi.mile >= zones.start && poi.mile <= totalMiles - zones.finish)
+}
+
 /**
  * Stops of one type a runner can actually make: passes at least SEPARATE_STOP_MILES apart.
  * The same restroom passed at mile 2 and mile 10 is two stops; two passes on a short
  * spur to it are one.
  */
-export function countStops(pois: RoutePoi[], type: 'water' | 'restroom'): number {
+export function countStops(
+  pois: RoutePoi[],
+  type: 'water' | 'restroom',
+  /** The route's length: with it, stops at the start or finish don't count (see `stopZones`). */
+  totalMiles?: number,
+  options: { early?: boolean } = {}
+): number {
   let count = 0
   let last = -Infinity
-  for (const poi of pois.filter((p) => p.type === type).sort((a, b) => a.mile - b.mile)) {
+  const kept = totalMiles == null ? pois : usableStops(pois, totalMiles, options)
+  for (const poi of kept.filter((p) => p.type === type).sort((a, b) => a.mile - b.mile)) {
     if (poi.mile - last < SEPARATE_STOP_MILES) continue
     count++
     last = poi.mile

@@ -12,7 +12,16 @@ import {
   type DistancePlan,
 } from '../distance-plan'
 import { findAmenities, findLocalAmenities, type Amenity } from '../geocoding/amenities'
-import { closestOnRoute, countStops, locateAmenities, nearbyStops, NEARBY_STOP_METERS, planAmenityLoop } from '../route-amenities'
+import {
+  closestOnRoute,
+  countStops,
+  locateAmenities,
+  nearbyStops,
+  NEARBY_STOP_METERS,
+  planAmenityLoop,
+  stopZones,
+  usableStops,
+} from '../route-amenities'
 import { loadShadeGrid, routeShadeShare, shadeAreas, type ShadeGrid } from '../shade'
 import { describeLighting, litAreas, loadLitGrid, routeLighting, type LitGrid } from '../lighting'
 import { compassPoint, getRunWeather, headwindBalance, type RunWeather } from '../weather'
@@ -573,7 +582,15 @@ export async function generateWithGraphHopper(
         )
       }
     }
-    const wantedAmenities = nearbyAmenities.filter((a) => (a.type === 'water' ? needs.water : needs.restroom))
+    // A stop this close to the start is in the first or last stretch whichever way a loop
+    // goes, where it doesn't count (route-amenities `stopZones`), so loops aren't planned through it.
+    const atStart = (a: Amenity) => {
+      const zones = stopZones(targetMiles, { early: a.type === 'restroom' && !!needs.restroom_within_miles })
+      return haversineDistance(start.lat, start.lng, a.lat, a.lng) * CIRCUITY < Math.min(zones.start, zones.finish)
+    }
+    const wantedAmenities = nearbyAmenities.filter(
+      (a) => (a.type === 'water' ? needs.water : needs.restroom) && !atStart(a)
+    )
     if (wantedAmenities.length > 0 && includePlaces.length === 0) {
       // Round trips only pass fountains by chance; these loops are built around them.
       const waterStops = needs.max_miles_between_water
@@ -1482,7 +1499,8 @@ function evaluate(candidate: Candidate, ctx: EvaluationContext): EvaluatedCandid
   // What the runner asked for comes before general notes, since the chat shows the first one.
   score.warnings.unshift(...needsAssessment.warnings)
   const passes = (type: 'water' | 'restroom', wanted: number | null | undefined) =>
-    countStops(route.pois ?? [], type) >= Math.max(1, wanted ?? 1)
+    countStops(route.pois ?? [], type, route.distance, { early: type === 'restroom' && !!needs.restroom_within_miles }) >=
+    Math.max(1, wanted ?? 1)
   const meetsRequestedStops =
     (!needs.water || passes('water', needs.water_stops)) && (!needs.restroom || passes('restroom', needs.restroom_stops))
 
@@ -1516,7 +1534,8 @@ function evaluate(candidate: Candidate, ctx: EvaluationContext): EvaluatedCandid
     ...(familiarShareOfRoute != null ? [describeNovelty(familiarShareOfRoute)] : []),
     ...(generated.highlights ?? []),
   ]
-  const offered = nearbyStops(route.coordinates, route.distance, ctx.areaAmenities)
+  // A stop by the start or finish isn't worth adding: the runner is there anyway.
+  const offered = usableStops(nearbyStops(route.coordinates, route.distance, ctx.areaAmenities), route.distance)
   if (offered.length > 0) generated.nearby_stops = offered
   const missing = (['water', 'restroom'] as const).filter((type) =>
     type === 'water' ? needs.water && !passes('water', needs.water_stops) : needs.restroom && !passes('restroom', needs.restroom_stops)

@@ -78,6 +78,14 @@ describe('countStops', () => {
     expect(countStops([restroom(1), restroom(1.6), restroom(2.2)], 'restroom')).toBe(2)
     expect(countStops([restroom(1)], 'water')).toBe(0)
   })
+
+  it('leaves out stops at the start and in the last stretch when given the length', () => {
+    // 13 mi: the first 2.6 mi and the last 1.3 mi don't count.
+    expect(countStops([restroom(0), restroom(12.8)], 'restroom', 13)).toBe(0)
+    expect(countStops([restroom(0), restroom(3), restroom(9), restroom(12.8)], 'restroom', 13)).toBe(2)
+    expect(countStops([restroom(1)], 'restroom', 5)).toBe(1)
+    expect(countStops([restroom(0.1), restroom(1)], 'restroom', 13, { early: true })).toBe(1)
+  })
 })
 
 describe('planAmenityLoop', () => {

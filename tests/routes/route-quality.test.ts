@@ -119,11 +119,24 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
       start: { lat: 39.952, lng: -86.352 },
       parsed: parsed(14, { needs: { restroom: true, restroom_stops: 2 } }),
     })
-    expect(countStops(options[0].pois ?? [], 'restroom')).toBeGreaterThanOrEqual(2)
+    expect(countStops(options[0].pois ?? [], 'restroom', options[0].distance_miles)).toBeGreaterThanOrEqual(2)
     for (const option of options.slice(1)) {
-      const stops = countStops(option.pois ?? [], 'restroom')
+      const stops = countStops(option.pois ?? [], 'restroom', option.distance_miles)
       if (stops === 1) expect(option.score?.warnings.join()).toContain('Only 1 restroom stop along this route (you wanted 2)')
     }
+  })
+
+  it('a restroom by the start is not a stop on the way, even passed again at the finish', async () => {
+    // Starting beside a park's toilets: a loop passes them at mile 0 and at the end.
+    const options = await generate({
+      start: { lat: 39.969438, lng: -86.1292 },
+      parsed: parsed(13.1, { needs: { restroom: true, restroom_stops: 2 } }),
+    })
+    for (const option of options) {
+      const counted = countStops(option.pois ?? [], 'restroom', option.distance_miles)
+      if (counted < 2) expect(option.score?.warnings.join(), `${option.distance_miles} mi option`).toMatch(/restroom/)
+    }
+    expect(countStops(options[0].pois ?? [], 'restroom', options[0].distance_miles)).toBeGreaterThanOrEqual(2)
   })
 
   it('a stop picked on the map is added as a side trip, priced, and meets the request', async () => {
@@ -137,7 +150,9 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
     expect(added.success, added.error).toBe(true)
     const route = added.route!
     expect(route.pois?.some((p) => p.type === 'restroom' && p.lat === stop.lat && p.lng === stop.lng)).toBe(true)
-    expect(countStops(route.pois ?? [], 'restroom')).toBeGreaterThan(countStops(short!.pois ?? [], 'restroom'))
+    expect(countStops(route.pois ?? [], 'restroom', route.distance_miles)).toBeGreaterThan(
+      countStops(short!.pois ?? [], 'restroom', short!.distance_miles)
+    )
     // About the side trip and no more: out to the stop and back, plus a little.
     expect(added.added_miles!).toBeGreaterThan(0)
     expect(added.added_miles!).toBeLessThan(((stop.off_route_m * 2) / 1609.344) * 1.8 + 0.2)
