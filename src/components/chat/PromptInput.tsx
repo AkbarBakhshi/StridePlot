@@ -79,6 +79,9 @@ export function PromptInput() {
     const trimmed = effectiveValue.trim()
     if (!trimmed || isGenerating) return
     clearDraftPrompt()
+    // Sending can unmount this box in the same render (the first message leaves the empty
+    // state); forget the text now so it isn't kept as a draft.
+    valueRef.current = ''
     setValue('')
     submitPrompt(trimmed)
   }, [effectiveValue, isGenerating, clearDraftPrompt, submitPrompt])
