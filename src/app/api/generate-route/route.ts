@@ -5,6 +5,9 @@ import { generateWithGraphHopper } from '@/lib/orchestrator/graphhopper-route'
 import { isCovered, outsideCoverageMessage } from '@/lib/coverage'
 import type { GenerateRouteRequest, RoutingEngine } from '@/lib/types'
 
+/** Planning can take up to 20 s (the Router's budget) plus parsing and geocoding. */
+export const maxDuration = 60
+
 export async function POST(request: NextRequest) {
   let body: GenerateRouteRequest
 

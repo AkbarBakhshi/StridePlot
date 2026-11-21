@@ -57,7 +57,11 @@ export function loadNamedLines(): Promise<LoadedIndex | null> {
   loading ??= (async () => {
     const base = process.env.NAMED_LINES_FILE ?? path.join(process.cwd(), 'data', 'named-lines.json')
     try {
-      const [json, bin] = await Promise.all([readFile(base, 'utf8'), readFile(base.replace(/\.json$/, '.bin'))])
+      const [json, bin] = await Promise.all([
+        // data/ ships with the API routes through outputFileTracingIncludes in next.config.ts.
+        readFile(/*turbopackIgnore: true*/ base, 'utf8'),
+        readFile(/*turbopackIgnore: true*/ base.replace(/\.json$/, '.bin')),
+      ])
       const index = JSON.parse(json) as NamedLinesIndex
       const points = new Int32Array(bin.buffer, bin.byteOffset, bin.byteLength / 4)
       const byCore = new Map<string, number[]>()

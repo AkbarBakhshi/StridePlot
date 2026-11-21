@@ -52,7 +52,8 @@ export async function findLocalAmenities(
 }
 
 function loadLocalIndex(): Promise<Amenity[] | null> {
-  localIndex ??= readFile(AMENITIES_FILE, 'utf8')
+  // data/ ships with the API routes through outputFileTracingIncludes in next.config.ts.
+  localIndex ??= readFile(/*turbopackIgnore: true*/ AMENITIES_FILE, 'utf8')
     .then((text) => {
       const { items } = JSON.parse(text) as { items: Array<[AmenityType, number, number, string?]> }
       return items.map(([type, lat, lng, name]) => ({ type, lat, lng, ...(name ? { name } : {}) }))

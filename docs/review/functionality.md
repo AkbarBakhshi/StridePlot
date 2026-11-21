@@ -93,8 +93,7 @@ No authentication, rate limiting or body-size limits on any route.
 `generate-route/route.ts:16-28` checks only that `start` and `parsed` exist. `parsed` is `Record<string, unknown>`; `avoid_lines` and `familiar_cells` are unbounded. Distance is now checked (`distanceProblem` in `distance-plan.ts`); one schema shared by the parser tool definition and the route handler would cover the rest.
 
 ### A-03 Deployment assumptions — flaw [code]
-- `maplibre-gl-worker/route.ts:6` reads from `node_modules` at runtime, which fails on standalone or serverless output unless the file is traced.
-- `data/` (about 20 MB) is read from `process.cwd()` and must ship with the server.
+- `data/` (about 20 MB) ships with the API routes (`outputFileTracingIncludes` in `next.config.ts`, since 2026-11-21) but is gitignored, so a deploy built from git has none of it unless it is committed or fetched at build time (`docs/deploy.md`). Without it, named roads fall back to Overpass and shade, lighting, coverage and stops are skipped.
 - Caches and the share store assume a single long-lived process.
 - GraphHopper needs a host with a 3 GB heap.
 - `README.md` is still the create-next-app template.

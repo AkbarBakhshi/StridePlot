@@ -9,6 +9,9 @@ import {
   NO_STANDING_PREFERENCES,
 } from '@/lib/standing-preferences'
 
+/** Parsing and geocoding a request, with a slow geocoder, can take several seconds. */
+export const maxDuration = 60
+
 export async function POST(req: NextRequest) {
   let body: ParsePromptRequest & { user_home_lat?: number; user_home_lng?: number }
 

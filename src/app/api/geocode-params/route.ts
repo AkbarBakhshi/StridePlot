@@ -2,6 +2,9 @@ import { NextRequest, NextResponse } from 'next/server'
 import type { ParsedRouteRequest } from '@/lib/types'
 import { geocodeRouteParams } from '@/lib/geocoding/geocode-route-params'
 
+/** Geocoding several places can take seconds when Mapbox or Overpass is slow. */
+export const maxDuration = 60
+
 export async function POST(req: NextRequest) {
   let body: { parsed: ParsedRouteRequest; home_lat?: number; home_lng?: number }
 

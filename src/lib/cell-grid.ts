@@ -33,7 +33,8 @@ export function gridCell(grid: CellGrid, lat: number, lng: number): [number, num
 export function gridLoader<T extends CellGrid>(file: string, feature: string): () => Promise<T | null> {
   let loaded: Promise<T | null> | null = null
   return () => {
-    loaded ??= readFile(file, 'utf8')
+    // data/ ships with the API routes through outputFileTracingIncludes in next.config.ts.
+    loaded ??= readFile(/*turbopackIgnore: true*/ file, 'utf8')
       .then((text) => JSON.parse(text) as T)
       .catch(() => {
         console.warn(`[data] ${file} not found; ${feature} disabled. Run \`npm run extract-osm-data\`.`)

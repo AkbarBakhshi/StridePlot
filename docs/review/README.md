@@ -142,5 +142,5 @@ These start from `current` location, so their seeds differ from the 2026-11-15 t
 | ID | Blocker |
 |----|---------|
 | A-01 | No auth, rate limit or size caps on the API routes, including the one that spends Anthropic credit. The engine-call cap (R-16) bounds one request, not how many arrive |
-| A-03 | Worker route, `data/` files and in-memory stores assume one long-lived local process |
+| A-03 | `data/` is gitignored, so a build from git ships without it; in-memory stores assume one long-lived process. (The worker file and `data/` are now traced into the server bundle.) |
 | F-05 | Share links live in server memory and die on restart |
