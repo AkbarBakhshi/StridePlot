@@ -1,5 +1,6 @@
 import type { Redis } from '@upstash/redis'
-import type { LiveRoute } from './types'
+import type { LiveRoute, ParsedRouteRequest } from './types'
+import type { SavedRouteRequest } from './chat-history'
 import { getRedis, REDIS_PREFIX } from './redis'
 
 /**
@@ -17,9 +18,25 @@ const MAX_MEMORY_ROUTES = 200
 const MAX_FEATURES = 5000
 const MAX_MILES = 200
 
+/**
+ * A shared route, and the request behind it when the sharer had one: with it, the person who
+ * opens the link can refine the route ("make it longer") as if they had asked for it.
+ */
+export interface SharedRoute {
+  route: LiveRoute
+  parsed?: ParsedRouteRequest | null
+  request?: SavedRouteRequest | null
+}
+
 export interface ShareStore {
-  save(id: string, route: LiveRoute, ttlSeconds: number): Promise<void>
-  load(id: string): Promise<LiveRoute | null>
+  save(id: string, shared: SharedRoute, ttlSeconds: number): Promise<void>
+  load(id: string): Promise<SharedRoute | null>
+}
+
+/** Entries saved before the request travelled with the route are the route alone. */
+function asShared(value: unknown): SharedRoute | null {
+  if (!value || typeof value !== 'object') return null
+  return 'route' in value ? (value as SharedRoute) : { route: value as LiveRoute }
 }
 
 export function shareTtlSeconds(env: NodeJS.ProcessEnv = process.env): number {
@@ -29,12 +46,12 @@ export function shareTtlSeconds(env: NodeJS.ProcessEnv = process.env): number {
 
 /** Links in this process: lost on restart and not shared between instances. Also what the tests use. */
 export function memoryShareStore(now: () => number = Date.now, maxRoutes = MAX_MEMORY_ROUTES): ShareStore {
-  const routes = new Map<string, { route: LiveRoute; expiresAt: number }>()
+  const routes = new Map<string, { shared: SharedRoute; expiresAt: number }>()
   return {
-    async save(id, route, ttlSeconds) {
+    async save(id, shared, ttlSeconds) {
       const at = now()
       for (const [key, entry] of routes) if (entry.expiresAt <= at) routes.delete(key)
-      routes.set(id, { route, expiresAt: at + ttlSeconds * 1000 })
+      routes.set(id, { shared, expiresAt: at + ttlSeconds * 1000 })
       // Maps keep insertion order: the first keys are the oldest.
       for (const key of routes.keys()) {
         if (routes.size <= maxRoutes) break
@@ -48,7 +65,7 @@ export function memoryShareStore(now: () => number = Date.now, maxRoutes = MAX_M
         routes.delete(id)
         return null
       }
-      return entry.route
+      return entry.shared
     },
   }
 }
@@ -56,11 +73,11 @@ export function memoryShareStore(now: () => number = Date.now, maxRoutes = MAX_M
 function redisShareStore(redis: Redis): ShareStore {
   const key = (id: string) => `${REDIS_PREFIX}:share:${id}`
   return {
-    async save(id, route, ttlSeconds) {
-      await redis.set(key(id), route, { ex: ttlSeconds })
+    async save(id, shared, ttlSeconds) {
+      await redis.set(key(id), shared, { ex: ttlSeconds })
     },
     async load(id) {
-      return (await redis.get<LiveRoute>(key(id))) ?? null
+      return asShared(await redis.get<unknown>(key(id)))
     },
   }
 }
@@ -87,15 +104,15 @@ export function isShareId(id: string): boolean {
   return ID_PATTERN.test(id)
 }
 
-export async function saveSharedRoute(route: LiveRoute, store: ShareStore = defaultStore()): Promise<string> {
+export async function saveSharedRoute(shared: SharedRoute, store: ShareStore = defaultStore()): Promise<string> {
   const id = crypto.randomUUID()
-  await store.save(id, route, shareTtlSeconds())
+  await store.save(id, shared, shareTtlSeconds())
   return id
 }
 
-export async function getSharedRoute(id: string, store: ShareStore = defaultStore()): Promise<LiveRoute | null> {
+export async function getSharedRoute(id: string, store: ShareStore = defaultStore()): Promise<SharedRoute | null> {
   if (!isShareId(id)) return null
-  return store.load(id)
+  return asShared(await store.load(id))
 }
 
 const isNumber = (value: unknown): value is number => typeof value === 'number' && Number.isFinite(value)
@@ -124,4 +141,49 @@ export function isShareableRoute(value: unknown): value is LiveRoute {
       Array.isArray(feature.geometry.coordinates) &&
       feature.geometry.coordinates.every(isPosition)
   )
+}
+
+/** Longest text allowed anywhere in a shared request: names, addresses, the interpretation. */
+const MAX_TEXT = 2000
+const MAX_LIST = 50
+
+/** Every string in a value is short and it isn't deeply nested: no room to smuggle a payload. */
+function isPlainData(value: unknown, depth = 0): boolean {
+  if (depth > 8) return false
+  if (value == null || typeof value === 'boolean' || isNumber(value)) return true
+  if (typeof value === 'string') return value.length <= MAX_TEXT
+  if (Array.isArray(value)) return value.length <= 5000 && value.every((item) => isPlainData(item, depth + 1))
+  if (typeof value === 'object') return Object.values(value).every((item) => isPlainData(item, depth + 1))
+  return false
+}
+
+const isPoint = (value: unknown): value is { lat: number; lng: number } =>
+  !!value && typeof value === 'object' && isNumber((value as { lat?: unknown }).lat) && isNumber((value as { lng?: unknown }).lng)
+
+/**
+ * Whether the parsed request sent with a shared route looks like one the parser made. It goes
+ * back to the parser when the person who opens the link asks for a change.
+ */
+export function isShareableParsed(value: unknown): value is ParsedRouteRequest {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const parsed = value as Partial<ParsedRouteRequest>
+  if (!parsed.start_location || typeof parsed.start_location !== 'object') return false
+  if (parsed.distance != null && typeof parsed.distance !== 'object') return false
+  return isPlainData(value)
+}
+
+/** Whether the start and places sent with a shared route are usable for routing again. */
+export function isShareableRequest(value: unknown): value is SavedRouteRequest {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return false
+  const request = value as Partial<SavedRouteRequest>
+  if (!isPoint(request.start)) return false
+  if (request.start_name != null && typeof request.start_name !== 'string') return false
+  if (request.interpretation != null && typeof request.interpretation !== 'string') return false
+  if (request.end != null && !isPoint(request.end)) return false
+  const geo = request.geocoded_constraints
+  if (!geo || typeof geo !== 'object') return false
+  for (const list of [geo.include_places, geo.avoid_places, geo.avoid_roads, geo.stay_near]) {
+    if (list != null && (!Array.isArray(list) || list.length > MAX_LIST)) return false
+  }
+  return isPlainData(value)
 }

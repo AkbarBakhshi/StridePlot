@@ -54,7 +54,15 @@ export function RouteActions({ route, onRefine }: Props) {
     let shareUrl: string
 
     try {
-      shareUrl = (await createSharedRoute(route)).url
+      // The request behind the route travels with it, so whoever opens the link can refine it.
+      const { lastParsed, lastRequest, routeAlternatives } = useAppStore.getState()
+      const fromThisRequest = routeAlternatives.some((option) => option.id === route.id)
+      shareUrl = (
+        await createSharedRoute(
+          route,
+          fromThisRequest && lastParsed && lastRequest ? { parsed: lastParsed, request: lastRequest } : undefined
+        )
+      ).url
     } catch {
       setTemporaryLabel(setShareLabel, 'Failed', 'Share')
       return

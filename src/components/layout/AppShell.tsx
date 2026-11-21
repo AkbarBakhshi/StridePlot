@@ -42,7 +42,7 @@ export function AppShell({ coverage }: { coverage?: string }) {
   const currentRoute = useAppStore((s) => s.currentRoute)
   const routeAlternatives = useAppStore((s) => s.routeAlternatives)
   const selectRoute = useAppStore((s) => s.selectRoute)
-  const loadSharedRoute = useAppStore((s) => s.loadSharedRoute)
+  const openSharedRoute = useAppStore((s) => s.openSharedRoute)
   const loadingPhase = useAppStore((s) => s.loadingPhase)
   const avoidedSections = useAppStore((s) => s.avoidedSections)
   const avoidSection = useAppStore((s) => s.avoidSection)
@@ -123,8 +123,8 @@ export function AppShell({ coverage }: { coverage?: string }) {
     sharedRouteLoadedRef.current = true
 
     fetchSharedRoute(routeId)
-      .then((route) => {
-        loadSharedRoute(route)
+      .then((shared) => {
+        openSharedRoute(shared)
       })
       .catch((error) => {
         // An expired link is expected, not a fault: warn, and say so in the chat rather than
@@ -133,7 +133,7 @@ export function AppShell({ coverage }: { coverage?: string }) {
         const message = error instanceof Error && !/fetch|network/i.test(error.message) ? error.message : ''
         useAppStore.getState().postNote(message || "I couldn't open that shared route. Check your connection and the link.")
       })
-  }, [loadSharedRoute, mounted])
+  }, [openSharedRoute, mounted])
 
   useEffect(() => {
     if (!mounted || typeof window === 'undefined' || messageCount === 0) return

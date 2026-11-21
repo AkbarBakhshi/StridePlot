@@ -11,6 +11,7 @@ import type {
   RouteFacts,
   StandingPreferences,
 } from './types'
+import type { SharedRoute } from './shared-route-store'
 
 /**
  * Reverse-geocode a lat/lng to a human-readable place name using Mapbox.
@@ -135,13 +136,15 @@ export async function addStop(body: AddStopRequest, signal?: AbortSignal): Promi
   return data
 }
 
+/** A share link for the route, with the request behind it when there is one so it can be refined. */
 export async function createSharedRoute(
-  route: LiveRoute
+  route: LiveRoute,
+  context?: Pick<SharedRoute, 'parsed' | 'request'>
 ): Promise<{ id: string; url: string }> {
   const res = await fetch('/api/shared-route', {
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify({ route }),
+    body: JSON.stringify({ route, ...context }),
   })
 
   if (!res.ok) {
@@ -152,7 +155,7 @@ export async function createSharedRoute(
   return res.json()
 }
 
-export async function fetchSharedRoute(id: string): Promise<LiveRoute> {
+export async function fetchSharedRoute(id: string): Promise<SharedRoute> {
   const res = await fetch(`/api/shared-route?id=${encodeURIComponent(id)}`)
 
   if (!res.ok) {
@@ -160,6 +163,6 @@ export async function fetchSharedRoute(id: string): Promise<LiveRoute> {
     throw new Error((err as { error?: string }).error ?? `Shared route fetch failed: ${res.status}`)
   }
 
-  const data = (await res.json()) as { route: LiveRoute }
-  return data.route
+  const data = (await res.json()) as SharedRoute
+  return { route: data.route, parsed: data.parsed ?? null, request: data.request ?? null }
 }

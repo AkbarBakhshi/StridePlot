@@ -13,6 +13,7 @@ import type {
 import { addStop, parseAndGeocode, generateRoute, reverseGeocode } from './api'
 import { formatDistance, formatMarker } from './units'
 import { snapshotConversation, type ConversationSnapshot, type SavedRouteRequest } from './chat-history'
+import type { SharedRoute } from './shared-route-store'
 import { useChatHistoryStore } from './chat-history-store'
 import { leadCaveats, routeNotes } from './orchestrator/runner-needs'
 import { planDistance } from './distance-plan'
@@ -98,6 +99,8 @@ interface AppState {
   clearRoute: () => void
   selectRoute: (routeId: string) => void
   loadSharedRoute: (route: LiveRoute) => void
+  /** A route from a share link, in a conversation of its own, refinable when its request came with it. */
+  openSharedRoute: (shared: SharedRoute) => void
   prefillPrompt: (prompt: string) => void
   clearDraftPrompt: () => void
   setHome: (lat: number, lng: number) => void
@@ -774,6 +777,40 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
         loadingPipelineStep: null,
         loadingPipelineDetail: '',
       }),
+
+    openSharedRoute: ({ route, parsed, request }) => {
+      activeRequest?.controller.abort()
+      activeRequest = null
+      // The open chat goes to history; the shared route starts its own, so it doesn't sit
+      // under someone else's conversation.
+      if (snapshotConversation(get())) archiveOpenConversation()
+      const units = useProfileStore.getState().units
+      const refinable = parsed != null && request != null
+      set({
+        conversationId: makeId(),
+        ...blankConversation(),
+        currentRoute: route,
+        routeAlternatives: [route],
+        lastParsed: refinable ? parsed : null,
+        lastRequest: refinable ? request : null,
+        messages: [
+          {
+            id: makeId(),
+            role: 'assistant',
+            content:
+              `Someone shared this route with you. ${route.summary}` +
+              (refinable
+                ? ' Ask for a change — "make it longer", "avoid that road", "add a water stop" — and I\'ll adjust it.'
+                : ' Describe a run of your own to plan a new one.'),
+            timestamp: Date.now(),
+            routeId: route.id,
+            routeFacts: buildRouteFacts(route, request?.start_name ?? null),
+            ...(refinable ? { understood: describeParsed(parsed, units) } : {}),
+          },
+        ],
+        ...settledConversation(true),
+      })
+    },
 
     prefillPrompt: (prompt) =>
       set((s) => ({

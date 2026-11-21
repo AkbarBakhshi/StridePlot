@@ -65,11 +65,6 @@ Routes with a fountain now carry a winter caveat from November to March. The dat
 ### F-04 GPX export is bare — gap [code]
 The export bugs are fixed (see README). Still missing: waypoints for water, restrooms and turns, and a TCX or FIT course for watches.
 
-### F-05 Shared routes: what is left — gap [code]
-Links are durable since 2026-11-21 (Redis, 30 days; see README). Still:
-- The recipient cannot refine the route: no parameters or start travel with it (`store.ts`, `loadSharedRoute`).
-- If the recipient already has a conversation, the shared route replaces the map while the old chat stays on screen (`AppShell.tsx`, the `?route=` effect).
-
 ### F-06 Saved routes — gap [code]
 No names or notes, the same "can't refine" limit as shared routes, a cap of 20, and they exist only in one browser.
 

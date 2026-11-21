@@ -128,7 +128,7 @@ The slow API routes allow 60 s (`maxDuration`); planning a route takes 2–6 s w
 - Vercel → the deployment → **Logs**: errors from `/api/generate-route` mean GraphHopper isn't reachable (check `GRAPHHOPPER_URL`, the key, and `docker compose ps` on the server); `[amenities] … not found` or Overpass errors mean `data/` didn't ship (step 3).
 - A route far outside Indiana should be refused with "the map covers Indiana".
 - Limits: `curl -X POST https://<your site>/api/generate-route -d '{}'` 41 times in an hour; the 41st answers 429 with a `Retry-After` header. With Upstash connected, its data browser shows `strideplot:rl:*` keys.
-- Share links: press **Share** on a route, open the link in a private window, then redeploy and open it again: it should still load. Upstash shows a `strideplot:share:<id>` key with a 30-day expiry. A broken link says "That shared route has expired or the link is incomplete." in the chat.
+- Share links: press **Share** on a route, open the link in a private window, then redeploy and open it again: it should still load. Upstash shows a `strideplot:share:<id>` key with a 30-day expiry. The link opens in a new conversation, and asking "make it longer" there plans from the shared start. A broken link says "That shared route has expired or the link is incomplete." in the chat.
 - No `No Upstash Redis configured` warnings in the Vercel logs.
 
 ## 7. Custom domain (optional)
