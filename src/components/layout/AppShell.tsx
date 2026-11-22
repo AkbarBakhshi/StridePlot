@@ -6,7 +6,10 @@ import { fetchSharedRoute } from '@/lib/api'
 import { enableChatHistory, useAppStore } from '@/lib/store'
 import { useChatHistoryStore } from '@/lib/chat-history-store'
 import { useProfileStore } from '@/lib/profile-store'
+import { formatDuration } from '@/lib/pace'
+import { formatDistance } from '@/lib/units'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
+import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { Logo } from '@/components/shared/Logo'
 import { ChatThread } from '@/components/chat/ChatThread'
 import { PromptInput } from '@/components/chat/PromptInput'
@@ -16,7 +19,7 @@ import { HeaderActions } from '@/components/layout/HeaderActions'
 import { MapControls } from '@/components/map/MapControls'
 import { MapDock, MAP_DOCK_MARGIN, MAP_DOCK_WIDTH } from '@/components/layout/MapDock'
 import { IconTip } from '@/components/ui/icon-tip'
-import { PanelLeftClose } from 'lucide-react'
+import { ChevronUp, PanelLeftClose } from 'lucide-react'
 import { mapStyleUrl } from '@/lib/mapbox'
 import { useTheme } from 'next-themes'
 import type { Map as MapLibreMap } from 'maplibre-gl'
@@ -33,9 +36,16 @@ type SheetSnap = 'collapsed' | 'half' | 'full'
 type Focus = 'chat' | 'map'
 
 /** Collapsed, the sheet is as tall as its handle and prompt box, so neither is cut off. */
-const SHEET_HEIGHTS: Record<Exclude<SheetSnap, 'collapsed'>, string> = { half: '50dvh', full: '85dvh' }
+// Half is half the screen, but at least 26rem (up to 70%) so a short phone still has room for
+// the reply between the route card and the prompt.
+const SHEET_HEIGHTS: Record<Exclude<SheetSnap, 'collapsed'>, string> = {
+  half: 'max(50dvh, min(26rem, 70dvh))',
+  full: '85dvh',
+}
 const MAP_PADDING = 60
-/** Room the collapsed sheet takes at the bottom of the map. */
+/** Short and wide: a phone on its side. The sheet is then a panel on the left. */
+const SIDE_PANEL_QUERY = '(orientation: landscape) and (max-height: 500px)'
+/** Room the collapsed sheet takes at the bottom of the map, until it has been measured. */
 const COLLAPSED_SHEET_PX = 120
 
 export function AppShell({ coverage }: { coverage?: string }) {
@@ -57,6 +67,21 @@ export function AppShell({ coverage }: { coverage?: string }) {
   const messageCount = useAppStore((s) => s.messages.length)
   const hasMessages = messageCount > 0
   const [sheetSnap, setSheetSnap] = useState<SheetSnap>('collapsed')
+  const units = useProfileStore((s) => s.units)
+  // The sheet's real height, so routes are framed and the legend sits above it in every state.
+  const [sheetSize, setSheetSize] = useState({ width: 0, height: COLLAPSED_SHEET_PX })
+  const sheetObserverRef = useRef<ResizeObserver | null>(null)
+  const sheetRef = useCallback((node: HTMLDivElement | null) => {
+    sheetObserverRef.current?.disconnect()
+    if (!node) return
+    sheetObserverRef.current = new ResizeObserver(() => {
+      const { width, height } = node.getBoundingClientRect()
+      setSheetSize({ width: Math.round(width), height: Math.round(height) })
+    })
+    sheetObserverRef.current.observe(node)
+  }, [])
+  // A phone on its side is too short for a bottom sheet: the sheet becomes a panel on the left.
+  const sidePanel = useMediaQuery(SIDE_PANEL_QUERY)
   const [focus, setFocus] = useState<Focus>('chat')
   const mapRef = useRef<MapLibreMap | null>(null)
   const sharedRouteLoadedRef = useRef(false)
@@ -68,6 +93,8 @@ export function AppShell({ coverage }: { coverage?: string }) {
   const mapStyleSource = mapStyleUrl(isDark)
 
   const showCenteredPrompt = mounted && !hasMessages && !currentRoute
+  // The side panel is always open; the bottom sheet is open unless collapsed.
+  const sheetOpen = sidePanel || sheetSnap !== 'collapsed'
 
   useEffect(() => {
     void (async () => {
@@ -77,8 +104,11 @@ export function AppShell({ coverage }: { coverage?: string }) {
         useChatHistoryStore.persist.rehydrate(),
       ])
       enableChatHistory()
+      const { currentRoute: restored, messages } = useAppStore.getState()
       // Back to a route on the map: show the map.
-      if (useAppStore.getState().currentRoute) setFocus('map')
+      if (restored) setFocus('map')
+      // A first visit on a phone: open the sheet so the welcome and examples show, not just a prompt box.
+      else if (messages.length === 0) setSheetSnap('half')
     })()
   }, [])
 
@@ -158,12 +188,8 @@ export function AppShell({ coverage }: { coverage?: string }) {
     map.on('moveend', rememberCenter)
   }, [])
 
-  // The mobile sheet covers the bottom of the map; keep routes clear of it when framing them.
-  const sheetInset = isDesktop
-    ? 0
-    : sheetSnap === 'collapsed' || typeof window === 'undefined'
-      ? COLLAPSED_SHEET_PX
-      : Math.round(window.innerHeight * 0.5)
+  // The mobile sheet covers the bottom of the map (or its left, sideways); keep routes clear of it.
+  const sheetInset = isDesktop || sidePanel ? 0 : sheetSize.height
 
   // Map focus also works before there is a route: the dock keeps the prompt to ask for one.
   const mapFocus = !!isDesktop && focus === 'map'
@@ -179,8 +205,8 @@ export function AppShell({ coverage }: { coverage?: string }) {
     window.addEventListener('keydown', onKey)
     return () => window.removeEventListener('keydown', onKey)
   }, [isDesktop])
-  // The dock covers the left of the map; routes are framed beside it.
-  const dockInset = mapFocus ? MAP_DOCK_WIDTH + MAP_DOCK_MARGIN : 0
+  // The dock (or a phone's side panel) covers the left of the map; routes are framed beside it.
+  const dockInset = mapFocus ? MAP_DOCK_WIDTH + MAP_DOCK_MARGIN : !isDesktop && sidePanel ? sheetSize.width : 0
 
   const handleRecenter = useCallback(() => {
     if (!mapRef.current || !currentRoute) return
@@ -216,6 +242,8 @@ export function AppShell({ coverage }: { coverage?: string }) {
         onAvoidSection={currentRoute ? avoidSection : undefined}
         bottomInset={sheetInset}
         leftInset={dockInset}
+        compactLegend={!isDesktop}
+        hideLegend={!isDesktop && !sidePanel && sheetSnap === 'full'}
         alternatives={routeAlternatives}
         onSelectAlternative={selectRoute}
         pinnedStart={pinnedStart}
@@ -318,11 +346,18 @@ export function AppShell({ coverage }: { coverage?: string }) {
 
       {/* Bottom sheet */}
       <div
-        className="absolute bottom-0 left-0 right-0 z-20 flex flex-col rounded-t-3xl border-t border-stone-200 bg-white/95 backdrop-blur-xl shadow-2xl transition-all duration-300 ease-out dark:border-stone-700 dark:bg-stone-900/95"
-        style={sheetSnap === 'collapsed' ? undefined : { height: SHEET_HEIGHTS[sheetSnap] }}
+        ref={sheetRef}
+        className={cn(
+          'absolute z-20 flex flex-col bg-white/95 backdrop-blur-xl shadow-2xl transition-all duration-300 ease-out dark:bg-stone-900/95',
+          sidePanel
+            ? 'bottom-0 left-0 top-0 w-[min(24rem,50vw)] rounded-r-3xl border-r border-stone-200 pl-[env(safe-area-inset-left)] dark:border-stone-700'
+            : 'bottom-0 left-0 right-0 rounded-t-3xl border-t border-stone-200 pb-[env(safe-area-inset-bottom)] dark:border-stone-700'
+        )}
+        style={sidePanel || sheetSnap === 'collapsed' ? undefined : { height: SHEET_HEIGHTS[sheetSnap] }}
       >
-        {/* Drag handle */}
+        {/* Drag handle (not on the side panel, which is always open) */}
         <button
+          hidden={sidePanel}
           className="flex w-full flex-col items-center pb-2 pt-3"
           onClick={() =>
             setSheetSnap(sheetSnap === 'collapsed' ? 'half' : sheetSnap === 'half' ? 'full' : 'collapsed')
@@ -333,25 +368,53 @@ export function AppShell({ coverage }: { coverage?: string }) {
         </button>
 
         {/* Logo row (visible when not collapsed) */}
-        <div className={cn('relative z-30 flex min-w-0 items-center gap-2 px-4 pb-2', sheetSnap === 'collapsed' && 'hidden')}>
+        <div
+          className={cn(
+            'relative z-30 flex min-w-0 items-center gap-2 px-4 pb-2',
+            sidePanel ? 'pt-3' : sheetOpen ? '' : 'hidden'
+          )}
+        >
           <div className="min-w-0 flex-1">
             <Logo compact />
           </div>
           <HeaderActions />
         </div>
 
-        {/* Chat + route card when expanded */}
-        {sheetSnap !== 'collapsed' && (
-          <div className="flex flex-1 flex-col overflow-hidden">
-            <div className="flex-1 overflow-y-auto">
-              {routeCard && <div className="px-4 pb-3 overflow-y-auto">{routeCard}</div>}
+        {/* Collapsed: one line about the route on the map, which opens the sheet */}
+        {!sheetOpen && currentRoute && (
+          <button
+            type="button"
+            onClick={() => setSheetSnap('half')}
+            className="mx-4 mb-2 flex items-center gap-2 rounded-xl border border-stone-200 bg-white px-3 py-2 text-left shadow-sm dark:border-stone-700 dark:bg-stone-800"
+          >
+            <span className="text-base font-semibold text-stone-900 dark:text-stone-50">
+              {formatDistance(currentRoute.distance_miles, units)}
+            </span>
+            <span className="min-w-0 flex-1 truncate text-xs text-stone-500 dark:text-stone-400">
+              {isUpdatingRoute
+                ? loadingPipelineDetail || 'Updating the route…'
+                : `${formatDuration(currentRoute.estimated_minutes)}${routeAlternatives.length > 1 ? ` · ${routeAlternatives.length} options` : ''} · details`}
+            </span>
+            <ChevronUp className="h-4 w-4 shrink-0 text-stone-400" aria-hidden />
+          </button>
+        )}
+
+        {/* Open: the chat scrolls, and the route card stays in view below it, as on desktop */}
+        {sheetOpen && (
+          <>
+            <div className="min-h-0 flex-1 overflow-y-auto">
               <ChatThread coverage={coverage} />
             </div>
-          </div>
+            {routeCard && (
+              <div className="max-h-[45%] shrink-0 overflow-y-auto border-t border-stone-200 px-4 py-2 dark:border-stone-800">
+                {routeCard}
+              </div>
+            )}
+          </>
         )}
 
         {/* Prompt input always visible */}
-        {sheetSnap !== 'collapsed' && <AppliedPreferences />}
+        {sheetOpen && <AppliedPreferences />}
         <PromptInput />
       </div>
     </div>

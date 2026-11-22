@@ -19,10 +19,9 @@ The reply now leads with chips of what was understood and describes the route th
 ### U-09 Map as input: what is left — gap [code]
 A click on the bare map now offers "Start runs here" and keeps a pin. Still open: marking an arbitrary stretch or an area to avoid (only a whole existing segment can be marked), dragging a route, and a "where am I" control.
 
-### U-10 Hover-only details, and the sheet covers the legend — flaw [code]
+### U-10 Hover-only details — flaw [code]
 - Segment names still appear on hover only (POI dots can now be tapped, and have a legend).
 - Mile-marker numbers use the font "Noto Sans Bold"; a custom basemap style without it will show the circles with no numbers.
-- The surface legend sits at the bottom left (`:497`), under the mobile sheet.
 - The delete button on saved routes is invisible until hover (`SavedRoutesButton.tsx:73`).
 
 ## Onboarding and settings

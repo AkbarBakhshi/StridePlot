@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
+import { Layers, X } from 'lucide-react'
 import { useTheme } from 'next-themes'
 import type {
   ExpressionSpecification,
@@ -59,6 +60,13 @@ interface Props {
   bottomInset?: number
   /** Pixels at the left of the map hidden by a floating panel; routes are framed beside it and the legend moves right. */
   leftInset?: number
+  /**
+   * Phones: the legend starts as a small "Legend" button above the bottom sheet (`bottomInset`)
+   * and opens on tap, so it neither fills the small map nor hides under the sheet.
+   */
+  compactLegend?: boolean
+  /** No legend at all, e.g. while the phone's sheet covers nearly the whole map. */
+  hideLegend?: boolean
   /** Every option on offer; the ones not selected are drawn faintly and can be clicked. */
   alternatives?: LiveRoute[]
   onSelectAlternative?: (routeId: string) => void
@@ -187,6 +195,10 @@ function mileMarkers(route: LiveRoute, unit: DistanceUnit): Array<{ coordinates:
 }
 
 const FIT_PADDING = 60
+/** A sheet height change smaller than this (a longer prompt) doesn't move the map. */
+const SHEET_REFIT_PX = 40
+/** The sheet animates for 300 ms; frame once it has settled. */
+const SHEET_SETTLE_MS = 350
 
 export function RouteMap({
   route,
@@ -196,6 +208,8 @@ export function RouteMap({
   onAvoidSection,
   bottomInset = 0,
   leftInset = 0,
+  compactLegend = false,
+  hideLegend = false,
   alternatives = NO_ROUTES,
   onSelectAlternative,
   pinnedStart,
@@ -217,6 +231,8 @@ export function RouteMap({
   const leftInsetRef = useRef(leftInset)
   /** What was last framed, so it can be framed again when a panel beside the map comes or goes. */
   const framedBboxRef = useRef<[number, number, number, number] | null>(null)
+  /** The bottom inset the route was last framed for. */
+  const fittedBottomRef = useRef(bottomInset)
   const onSelectAlternativeRef = useRef(onSelectAlternative)
   const onPickStartRef = useRef(onPickStart)
   const pickStartLabelRef = useRef(pickStartLabel)
@@ -227,6 +243,8 @@ export function RouteMap({
   /** The runner's choice in the legend; until they make one, nearby stops show when a requested stop is missing. */
   const [nearbyChoice, setNearbyChoice] = useState<boolean | null>(null)
   const nearbyStops = route?.nearby_stops ?? NO_NEARBY_STOPS
+  const [legendOpen, setLegendOpen] = useState(false)
+  const pick = compactLegend ? 'tap' : 'click'
   const showNearby = nearbyStops.length > 0 && (nearbyChoice ?? (route?.missing_stops?.length ?? 0) > 0)
   /** The route last framed, so picking another option of the same request doesn't move the map. */
   const framedRef = useRef<string | null>(null)
@@ -282,6 +300,35 @@ export function RouteMap({
     // Only when the inset changes; the route's own changes are framed where it is drawn.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [leftInset])
+
+  // The phone's sheet settled at a noticeably different height (opened, closed): frame the route
+  // in the part of the map left above it. Waits for the sheet's animation to end.
+  useEffect(() => {
+    const map = mapInstance
+    if (!map || !isLoaded || Math.abs(bottomInset - fittedBottomRef.current) < SHEET_REFIT_PX) return
+    const timer = setTimeout(() => {
+      fittedBottomRef.current = bottomInset
+      const bbox = framedBboxRef.current
+      // With the sheet over most of the map there's no room to frame anything.
+      if (!bbox || bottomInset > map.getContainer().clientHeight * 0.75) return
+      map.fitBounds(
+        [
+          [bbox[0], bbox[1]],
+          [bbox[2], bbox[3]],
+        ],
+        {
+          padding: {
+            top: FIT_PADDING,
+            left: FIT_PADDING + leftInsetRef.current,
+            right: FIT_PADDING,
+            bottom: FIT_PADDING + bottomInset,
+          },
+          duration: 500,
+        }
+      )
+    }, SHEET_SETTLE_MS)
+    return () => clearTimeout(timer)
+  }, [bottomInset, mapInstance, isLoaded])
 
   useEffect(() => {
     onSelectAlternativeRef.current = onSelectAlternative
@@ -996,6 +1043,7 @@ export function RouteMap({
       try {
         framedRef.current = frameKey
         framedBboxRef.current = bbox
+        fittedBottomRef.current = bottomInsetRef.current
         map.fitBounds(
           [
             [bbox[0], bbox[1]],
@@ -1035,15 +1083,45 @@ export function RouteMap({
         style={{ opacity: isLoaded ? 1 : 0 }}
         aria-label="Route map"
       />
-      {activeSurfaces.length > 0 && (
+      {activeSurfaces.length > 0 && !hideLegend && compactLegend && !legendOpen && (
+        <button
+          type="button"
+          onClick={() => setLegendOpen(true)}
+          aria-expanded={false}
+          className="absolute z-10 flex items-center gap-1.5 rounded-full border border-white/20 bg-black/60 px-3 py-1.5 text-xs font-medium text-white/90 backdrop-blur-sm transition-[bottom] duration-300"
+          // Beside whatever covers the map: above the bottom sheet, or right of a phone's side panel.
+          style={{ left: leftInset + 8, bottom: bottomInset + 12 }}
+        >
+          <Layers className="h-3.5 w-3.5" aria-hidden />
+          Legend
+          {showNearby && <span className="text-white/60">· nearby stops on</span>}
+        </button>
+      )}
+      {activeSurfaces.length > 0 && !hideLegend && (!compactLegend || legendOpen) && (
         <div
           role="group"
           aria-label="Map legend"
-          className="absolute bottom-8 z-10 rounded-lg border border-white/20 bg-black/60 px-3 py-2 backdrop-blur-sm"
-          // With a panel over the left of the map, the legend moves to the other side.
-          style={leftInset > 0 ? { right: 8 } : { left: 8 }}
+          className="absolute z-10 max-h-[45dvh] overflow-y-auto rounded-lg border border-white/20 bg-black/60 px-3 py-2 backdrop-blur-sm"
+          // With a panel over the left of the map, the legend moves to the other side; on a phone
+          // it sits above the bottom sheet.
+          style={
+            compactLegend
+              ? { left: leftInset + 8, bottom: bottomInset + 12 }
+              : { ...(leftInset > 0 ? { right: 8 } : { left: 8 }), bottom: 32 }
+          }
         >
-          <p className="mb-1.5 text-[0.7rem] font-semibold uppercase tracking-wider text-white/70">Surface</p>
+          {compactLegend && (
+            <button
+              type="button"
+              onClick={() => setLegendOpen(false)}
+              aria-label="Close the legend"
+              aria-expanded
+              className="absolute right-1.5 top-1.5 rounded-full p-1 text-white/70 hover:bg-white/10 hover:text-white"
+            >
+              <X className="h-3.5 w-3.5" />
+            </button>
+          )}
+          <p className="mb-1.5 pr-6 text-[0.7rem] font-semibold uppercase tracking-wider text-white/70">Surface</p>
           <ul className="space-y-1">
             {activeSurfaces.map((surface) => (
               <li key={surface} className="flex items-center gap-2">
@@ -1060,7 +1138,7 @@ export function RouteMap({
               <OptionSwatch color={dark ? '#e7e5e4' : '#a8a29e'} />
               <span className="text-xs text-white/90">
                 Other option{otherOptions === 1 ? '' : 's'}
-                <span className="text-white/60"> · click to pick</span>
+                <span className="text-white/60"> · {pick} to pick</span>
               </span>
             </div>
           )}
@@ -1078,7 +1156,7 @@ export function RouteMap({
           )}
           {showNearby && (
             <p className="mt-1 max-w-48 text-[0.7rem] leading-snug text-white/70">
-              Faded icons are off the route. Click one to add it.
+              Faded icons are off the route. {compactLegend ? 'Tap' : 'Click'} one to add it.
             </p>
           )}
           {poiTypes.length > 0 && (

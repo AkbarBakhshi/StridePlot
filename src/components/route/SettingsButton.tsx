@@ -9,6 +9,7 @@ import { formatPaceIn, paceFromUnit, type DistanceUnit } from '@/lib/units'
 import { useAppStore } from '@/lib/store'
 import { useProfileStore } from '@/lib/profile-store'
 import { describeLimits, PER_CALLER } from '@/lib/rate-limits'
+import { PHONE_MENU } from '@/components/ui/menu-panel'
 
 /** "9:30" or "9.5" per mile or km → minutes per mile; null when it isn't a pace. */
 function parsePace(text: string, unit: DistanceUnit): number | null {
@@ -78,7 +79,7 @@ export function SettingsButton() {
         </Button>
       </IconTip>
       {open && (
-        <div className="absolute right-3 top-14 z-50 w-72 space-y-4 rounded-xl border border-stone-200 bg-white p-3 text-left shadow-lg dark:border-stone-700 dark:bg-stone-900">
+        <div className={`absolute right-3 top-14 z-50 w-72 space-y-4 rounded-xl border border-stone-200 bg-white p-3 text-left shadow-lg dark:border-stone-700 dark:bg-stone-900 ${PHONE_MENU}`}>
           <fieldset>
             <legend className="text-xs font-medium uppercase tracking-wide text-stone-400">Units</legend>
             <div className="mt-1.5 flex rounded-lg bg-stone-100 p-0.5 dark:bg-stone-800">

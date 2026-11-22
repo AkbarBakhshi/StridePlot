@@ -6,6 +6,7 @@ import { Button } from '@/components/ui/button'
 import { IconTip } from '@/components/ui/icon-tip'
 import { useAppStore } from '@/lib/store'
 import { useProfileStore } from '@/lib/profile-store'
+import { PHONE_MENU } from '@/components/ui/menu-panel'
 
 /** Past runs imported from GPX, used so routes can prefer somewhere new. */
 export function RunHistoryButton() {
@@ -74,7 +75,7 @@ export function RunHistoryButton() {
         </Button>
       </IconTip>
       {open && (
-        <div className="absolute right-3 top-14 z-50 w-72 rounded-xl border border-stone-200 bg-white p-3 shadow-lg dark:border-stone-700 dark:bg-stone-900">
+        <div className={`absolute right-3 top-14 z-50 w-72 rounded-xl border border-stone-200 bg-white p-3 shadow-lg dark:border-stone-700 dark:bg-stone-900 ${PHONE_MENU}`}>
           <p className="text-xs font-medium uppercase tracking-wide text-stone-400">Your runs</p>
           <p className="mb-3 mt-1 text-xs leading-relaxed text-stone-500 dark:text-stone-400">
             {runs > 0

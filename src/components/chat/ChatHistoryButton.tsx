@@ -10,6 +10,7 @@ import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 import { formatDistance } from '@/lib/units'
 import { useProfileStore } from '@/lib/profile-store'
+import { PHONE_MENU } from '@/components/ui/menu-panel'
 
 /** Past conversations kept in localStorage. Opening one puts it back on the map. */
 export function ChatHistoryButton() {
@@ -52,7 +53,7 @@ export function ChatHistoryButton() {
         </Button>
       </IconTip>
       {open && (
-        <div className="absolute right-3 top-14 z-50 w-72 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg dark:border-stone-700 dark:bg-stone-900">
+        <div className={`absolute right-3 top-14 z-50 w-72 overflow-hidden rounded-xl border border-stone-200 bg-white shadow-lg dark:border-stone-700 dark:bg-stone-900 ${PHONE_MENU}`}>
           <p className="border-b border-stone-100 px-3 py-2 text-xs font-medium uppercase tracking-wide text-stone-400 dark:border-stone-800">
             Chats
           </p>
