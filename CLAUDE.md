@@ -38,7 +38,7 @@ Optional:
 - `UPSTASH_REDIS_REST_URL` / `_TOKEN` or `KV_REST_API_URL` / `_TOKEN` — Upstash Redis (`src/lib/redis.ts`) for rate-limit counts and share links; both fall back to memory without it
 - `SHARE_TTL_DAYS` — how long share links last (default 30)
 - `NEXT_PUBLIC_FEEDBACK_FORM_URL` — replaces the Google Form behind the Feedback pop-up (`FEEDBACK_FORM_URL` in `src/lib/feedback.ts`, whose `FEEDBACK_FIELDS` question ids must then match); empty shows a placeholder
-- `NEXT_PUBLIC_DEFAULT_CENTER` — `"lng,lat"` the map opens on (default Fishers/Carmel, IN)
+- `NEXT_PUBLIC_DEFAULT_CENTER` — `"lng,lat"` the map opens on when there is no saved view and no location (default Zionsville, IN)
 
 Region (`.env`, written by `npm run setup-region`; read by docker compose, Next.js and the extraction script):
 - `OSM_FILE` — OSM extract for GraphHopper and `extract-osm-data` (default `valhalla/custom_files/indiana-latest.osm.pbf`)
@@ -152,7 +152,7 @@ App Router (`src/app/`). The only page is `/` → `AppShell`. API routes live un
 
 ### Map rendering details
 
-`RouteMap` is dynamically imported with `ssr: false` to avoid MapLibre SSR issues. The basemap is an OpenFreeMap style (Protomaps tiles, no API key); `mapStyleUrl` in `src/lib/mapbox.ts` picks Liberty or Dark, overridable with `NEXT_PUBLIC_MAP_STYLE_LIGHT` / `NEXT_PUBLIC_MAP_STYLE_DARK`. The default dark style is recolored in `src/lib/dark-map-style.ts` toward a Mapbox-like night map: medium-gray roads, darker buildings, white labels. MapLibre's worker is served from `src/app/maplibre-gl-worker/route.ts` because Next does not emit the file the library looks for beside its chunk. Segments are rendered as separate MapLibre sources/layers prefixed by constants in that file (`SEGMENT_SOURCE_PREFIX`, `SEGMENT_LAYER_PREFIX`). Each segment has an invisible wider hit layer for clicks. The default map center is Fishers/Carmel, IN (`DEFAULT_CENTER`, overridable with `NEXT_PUBLIC_DEFAULT_CENTER`).
+`RouteMap` is dynamically imported with `ssr: false` to avoid MapLibre SSR issues. The basemap is an OpenFreeMap style (Protomaps tiles, no API key); `mapStyleUrl` in `src/lib/mapbox.ts` picks Liberty or Dark, overridable with `NEXT_PUBLIC_MAP_STYLE_LIGHT` / `NEXT_PUBLIC_MAP_STYLE_DARK`. The default dark style is recolored in `src/lib/dark-map-style.ts` toward a Mapbox-like night map: medium-gray roads, darker buildings, white labels. MapLibre's worker is served from `src/app/maplibre-gl-worker/route.ts` because Next does not emit the file the library looks for beside its chunk. Segments are rendered as separate MapLibre sources/layers prefixed by constants in that file (`SEGMENT_SOURCE_PREFIX`, `SEGMENT_LAYER_PREFIX`). Each segment has an invisible wider hit layer for clicks. The map opens where the runner last left it (`runner-route-map-view` in localStorage, `src/lib/map-view.ts`; saved on every `moveend`, with the framed options' key so a reload keeps the view instead of re-framing the same route). On a first visit it asks the browser for the runner's location and moves there unless they have already moved the map or a route was framed; otherwise it stays on `DEFAULT_CENTER` (Zionsville, IN; `NEXT_PUBLIC_DEFAULT_CENTER`).
 
 ### Review backlog
 

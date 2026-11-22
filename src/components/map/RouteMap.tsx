@@ -17,6 +17,7 @@ import { resolveMapStyle } from '@/lib/dark-map-style'
 import { surfaceLinesFromFeatures } from '@/lib/surface-line'
 import { useProfileStore } from '@/lib/profile-store'
 import { formatDistance, formatMarker, KM_PER_MILE, type DistanceUnit } from '@/lib/units'
+import { loadMapView, saveMapView } from '@/lib/map-view'
 
 const POI_SOURCE_ID = 'route-pois-source'
 const POI_MAJOR_LAYER_ID = 'route-pois-major'
@@ -198,6 +199,8 @@ const FIT_PADDING = 60
 /** A sheet height change smaller than this (a longer prompt) doesn't move the map. */
 const SHEET_REFIT_PX = 40
 /** The sheet animates for 300 ms; frame once it has settled. */
+/** How close the map opens on the runner's location: a few streets each way. */
+const LOCATED_ZOOM = 14
 const SHEET_SETTLE_MS = 350
 
 export function RouteMap({
@@ -409,12 +412,20 @@ export function RouteMap({
       // The bundled worker URL is resolved next to the library chunk, which Next does not emit.
       maplibre.setWorkerUrl(`/maplibre-gl-worker?v=${maplibre.getVersion()}`)
 
+      // Open where the runner last left the map; the same route options as then keep that view
+      // instead of being framed again.
+      const saved = loadMapView()
+      if (saved?.frameKey) framedRef.current = saved.frameKey
       const map = new maplibre.Map({
         container: containerRef.current,
         style,
-        center: DEFAULT_CENTER,
-        zoom: DEFAULT_ZOOM,
+        center: saved?.center ?? DEFAULT_CENTER,
+        zoom: saved?.zoom ?? DEFAULT_ZOOM,
         attributionControl: false,
+      })
+      map.on('moveend', () => {
+        const { lng, lat } = map.getCenter()
+        saveMapView({ center: [lng, lat], zoom: map.getZoom(), frameKey: framedRef.current })
       })
 
       map.addControl(
@@ -452,6 +463,27 @@ export function RouteMap({
       map.on('load', () => {
         reveal()
         onMapReady?.(map)
+        // First visit: open on the runner's own area, if the browser lets us. Not once they've
+        // moved the map or a route has been framed: the answer can take a few seconds.
+        if (saved || typeof navigator === 'undefined' || !navigator.geolocation) return
+        // Moves the runner makes by hand; resizing and framing a route move the map too.
+        let moved = false
+        const onMoveStart = (event: { originalEvent?: unknown }) => {
+          if (!event.originalEvent) return
+          moved = true
+          map.off('movestart', onMoveStart)
+        }
+        map.on('movestart', onMoveStart)
+        navigator.geolocation.getCurrentPosition(
+          ({ coords }) => {
+            if (moved || framedRef.current || mapRef.current !== map) return
+            map.easeTo({ center: [coords.longitude, coords.latitude], zoom: LOCATED_ZOOM, duration: 800 })
+          },
+          () => {
+            // Declined or unavailable: stay on the default area.
+          },
+          { timeout: 15000, maximumAge: 10 * 60 * 1000 }
+        )
       })
       // A style object can finish loading inside the constructor, before these listeners exist.
       if (map.isStyleLoaded()) reveal()

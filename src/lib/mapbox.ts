@@ -74,7 +74,11 @@ export const POI_COLORS: Record<RoutePoiType, string> = {
   restroom: '#9333ea',
 }
 
-/** "lng,lat" in NEXT_PUBLIC_DEFAULT_CENTER for other regions; defaults to Fishers/Carmel, IN. */
+/**
+ * Where the map opens on a first visit when the browser gives no location ("lng,lat" in
+ * NEXT_PUBLIC_DEFAULT_CENTER for other regions; defaults to Zionsville, IN). After that it
+ * opens where the runner left it (`lib/map-view.ts`).
+ */
 export const DEFAULT_CENTER: [number, number] = parseCenter(process.env.NEXT_PUBLIC_DEFAULT_CENTER) ?? [-86.2616, 39.9501]
 
 function parseCenter(value: string | undefined): [number, number] | null {

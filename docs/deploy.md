@@ -127,7 +127,7 @@ The API routes read `data/` (about 19 MB, built by `npm run extract-osm-data`): 
    | `GRAPHHOPPER_URL` | `https://gh.strideplot.com` |
    | `GRAPHHOPPER_API_KEY` | the key from step 2 |
    | `COVERAGE_LABEL` | `Indiana` (shown in "the map covers …" messages) |
-   | `NEXT_PUBLIC_DEFAULT_CENTER` | optional, `"lng,lat"` the map opens on |
+   | `NEXT_PUBLIC_DEFAULT_CENTER` | optional, `"lng,lat"` the map opens on for a first visit without location access (default Zionsville, IN); after that it opens where the runner left it |
 
    Not needed on Vercel: `OSM_FILE`, `OSM_REGION_URL`, `VALHALLA_URL`, `ROUTING_ENGINE`.
    Optional:
