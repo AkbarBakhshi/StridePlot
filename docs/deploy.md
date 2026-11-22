@@ -122,8 +122,8 @@ The API routes read `data/` (about 19 MB, built by `npm run extract-osm-data`): 
    | Name | Value |
    |---|---|
    | `ANTHROPIC_API_KEY` | your key |
-   | `NEXT_PUBLIC_MAPBOX_TOKEN` | a **public** Mapbox token (`pk.…`) |
-   | `MAPBOX_ACCESS_TOKEN` | a Mapbox token for server-side geocoding (can be the same) |
+   | `NEXT_PUBLIC_MAPBOX_TOKEN` | a **public** Mapbox token (`pk.…`) for the browser, restricted to the site's addresses in step 6 |
+   | `MAPBOX_ACCESS_TOKEN` | a **second** Mapbox token for server-side geocoding, **without** URL restrictions. Not the same as the public one: a URL-restricted token fails from the server, whose requests carry no site address |
    | `GRAPHHOPPER_URL` | `https://gh.strideplot.com` |
    | `GRAPHHOPPER_API_KEY` | the key from step 2 |
    | `COVERAGE_LABEL` | `Indiana` (shown in "the map covers …" messages) |
@@ -165,7 +165,9 @@ Share links use the address the page was opened at, so once the domain works the
 
 ## 6. Lock down the Mapbox token
 
-`NEXT_PUBLIC_MAPBOX_TOKEN` is visible to anyone who opens the site. In the Mapbox account, edit that token and add **URL restrictions**: `https://strideplot.com`, `https://www.strideplot.com`, and your Vercel preview address (e.g. `https://strideplot.vercel.app`) if you test there.
+`NEXT_PUBLIC_MAPBOX_TOKEN` is visible to anyone who opens the site. In the Mapbox account (**Tokens**), edit that token and add **URL restrictions**: `https://strideplot.com`, `https://www.strideplot.com`, and your Vercel preview address (e.g. `https://strideplot.vercel.app`) if you test there.
+
+Leave `MAPBOX_ACCESS_TOKEN` (the server's token) unrestricted: it never reaches the browser, and Mapbox would refuse a restricted token there because server requests carry no site address. If place names stop resolving ("I couldn't find …"), check that the two tokens are different and only the public one is restricted.
 
 ## 7. Check it
 
