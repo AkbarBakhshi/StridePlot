@@ -21,7 +21,7 @@ import { validPace } from './pace'
 import { describeParsed, describeRemembered } from './parsed-summary'
 import { buildRouteFacts } from './route-facts'
 import { useProfileStore } from './profile-store'
-import { isFreshLocation, LOCATION_BLOCKED_CHAT, type UserLocation } from './location'
+import { isFreshLocation, locationBlockedChatMessage, type UserLocation } from './location'
 
 const METERS_PER_MILE = 1609.344
 
@@ -590,7 +590,7 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
               const errMsg: ChatMessage = {
                 id: makeId(),
                 role: 'assistant',
-                content: LOCATION_BLOCKED_CHAT,
+                content: locationBlockedChatMessage(),
                 timestamp: Date.now(),
                 type: 'error',
               }
@@ -639,7 +639,7 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
               // Blocked at the prompt just now: say how to allow it, as the map does.
               const blocked = (error as Partial<GeolocationPositionError>)?.code === 1
               const hint = blocked
-                ? LOCATION_BLOCKED_CHAT
+                ? locationBlockedChatMessage()
                 : startLocationType === 'current' || startLocationType === 'home'
                   ? "I couldn't access your location — try enabling location services, or include a specific address in your request (e.g., 'starting from 123 Main St, Zionsville')."
                   : "I couldn't determine a start location. Please include an address or neighborhood in your request."

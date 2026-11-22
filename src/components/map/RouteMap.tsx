@@ -19,7 +19,7 @@ import { surfaceLinesFromFeatures } from '@/lib/surface-line'
 import { useProfileStore } from '@/lib/profile-store'
 import { formatDistance, formatMarker, KM_PER_MILE, type DistanceUnit } from '@/lib/units'
 import { loadMapView, saveMapView } from '@/lib/map-view'
-import { LOCATION_BLOCKED, locateErrorMessage, locationBlocked } from '@/lib/location'
+import { locateErrorMessage, locationBlocked, locationBlockedMessage } from '@/lib/location'
 import { useAppStore } from '@/lib/store'
 import { createLocateControl, userDotElement } from './locate-control'
 
@@ -208,7 +208,7 @@ const LOCATED_ZOOM = 14
 /** How close the location button zooms: a street or two each way (never out from closer). */
 const LOCATE_ZOOM = 15
 /** How long a location message stays up. */
-const LOCATE_NOTICE_MS = 10_000
+const LOCATE_NOTICE_MS = 20_000
 const SHEET_SETTLE_MS = 350
 
 export function RouteMap({
@@ -455,7 +455,7 @@ export function RouteMap({
         createLocateControl(async (button) => {
           if (!navigator.geolocation) return setLocateNotice(locateErrorMessage('unsupported'))
           // The browser won't ask again once blocked; say how to allow it.
-          if (await locationBlocked()) return setLocateNotice(LOCATION_BLOCKED)
+          if (await locationBlocked()) return setLocateNotice(locationBlockedMessage())
           setLocateNotice(null)
           button.classList.add('is-locating')
           navigator.geolocation.getCurrentPosition(
