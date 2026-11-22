@@ -74,7 +74,7 @@ StridePlot (repo, package and localStorage keys: `runner-route`) is an AI-powere
 
 ### Deployment
 
-`docs/deploy.md`: the app on Vercel (functions in Frankfurt, `fra1`), GraphHopper on a Hetzner CX33 in Germany (~€9/month, the cheap and easy pick as of 2026-11) behind Caddy (`deploy/graphhopper/`: HTTPS, and only requests with `?key=` matching `GRAPHHOPPER_API_KEY`). Valhalla isn't deployed.
+`docs/deploy.md`: the app on Vercel at `https://strideplot.com` (functions in Washington, D.C., `iad1`), GraphHopper at `https://gh.strideplot.com` on a Hostinger KVM 2 in Boston (8 GB, ~$7–9/month prepaid as of 2026-11) behind Caddy; DNS in Namecheap (`deploy/graphhopper/`: HTTPS, and only requests with `?key=` matching `GRAPHHOPPER_API_KEY`). Valhalla isn't deployed.
 
 ### Routing engines
 
