@@ -11,6 +11,7 @@ import { formatDistance } from '@/lib/units'
 import { useIsDesktop } from '@/hooks/useIsDesktop'
 import { useMediaQuery } from '@/hooks/useMediaQuery'
 import { Logo } from '@/components/shared/Logo'
+import { FeedbackButton } from '@/components/shared/FeedbackButton'
 import { ChatThread } from '@/components/chat/ChatThread'
 import { PromptInput } from '@/components/chat/PromptInput'
 import { AppliedPreferences } from '@/components/route/AppliedPreferences'
@@ -254,6 +255,8 @@ export function AppShell({ coverage }: { coverage?: string }) {
         onAddStop={applyStop}
       />
       <MapControls onRecenter={handleRecenter} hasRoute={!!currentRoute} />
+      {/* Top right in every layout, left of the map's own controls (recenter appears with a route). */}
+      <FeedbackButton className={cn('absolute top-3 z-20', currentRoute ? 'right-[5.75rem]' : 'right-12')} />
     </>
   )
 
