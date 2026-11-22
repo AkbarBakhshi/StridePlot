@@ -2,6 +2,9 @@ import { NextResponse } from 'next/server'
 import { Ratelimit } from '@upstash/ratelimit'
 import type { Redis } from '@upstash/redis'
 import { getRedis, REDIS_PREFIX } from './redis'
+import { DAY, PER_CALLER, type Limit } from './rate-limits'
+
+export type { Limit }
 
 /**
  * Rate limits and size caps for the API routes (review item A-01). Each route allows so many
@@ -16,12 +19,6 @@ import { getRedis, REDIS_PREFIX } from './redis'
  * On in production, off in development unless RATE_LIMIT=on; RATE_LIMIT=off turns them off.
  */
 
-export interface Limit {
-  /** Requests allowed per window. */
-  max: number
-  windowSeconds: number
-}
-
 export interface RouteLimits {
   /** Names the counters, e.g. "parse". */
   name: string
@@ -33,9 +30,6 @@ export interface RouteLimits {
   maxBodyBytes: number
 }
 
-const HOUR = 3600
-const DAY = 24 * HOUR
-
 const daily = (env: string | undefined, fallback: number) => {
   const value = Number(env)
   return Number.isFinite(value) && value > 0 ? Math.floor(value) : fallback
@@ -46,32 +40,26 @@ export const LIMITS = {
   /** Each call is one Anthropic request. */
   parse: {
     name: 'parse',
-    perCaller: [
-      { max: 30, windowSeconds: HOUR },
-      { max: 100, windowSeconds: DAY },
-    ],
+    perCaller: PER_CALLER.parse,
     overall: [{ max: daily(process.env.PARSE_DAILY_LIMIT, 2000), windowSeconds: DAY }],
     maxBodyBytes: 100_000,
   },
   /** Up to 160 GraphHopper calls each. */
   generate: {
     name: 'generate',
-    perCaller: [
-      { max: 40, windowSeconds: HOUR },
-      { max: 150, windowSeconds: DAY },
-    ],
+    perCaller: PER_CALLER.generate,
     overall: [{ max: daily(process.env.ROUTE_DAILY_LIMIT, 3000), windowSeconds: DAY }],
     maxBodyBytes: 1_000_000,
   },
   /** A handful of GraphHopper calls; the body carries the whole route. */
-  addStop: { name: 'add-stop', perCaller: [{ max: 60, windowSeconds: HOUR }], maxBodyBytes: 2_000_000 },
+  addStop: { name: 'add-stop', perCaller: PER_CALLER.addStop, maxBodyBytes: 2_000_000 },
   /** Mapbox lookups. */
-  geocode: { name: 'geocode', perCaller: [{ max: 40, windowSeconds: HOUR }], maxBodyBytes: 100_000 },
+  geocode: { name: 'geocode', perCaller: PER_CALLER.geocode, maxBodyBytes: 100_000 },
   /** A stored route is ~50 KB for 6 mi; 1 MB is a very long run, and Upstash's request limit. */
-  shareCreate: { name: 'share-create', perCaller: [{ max: 20, windowSeconds: HOUR }], maxBodyBytes: 1_000_000 },
-  shareRead: { name: 'share-read', perCaller: [{ max: 120, windowSeconds: HOUR }], maxBodyBytes: 0 },
+  shareCreate: { name: 'share-create', perCaller: PER_CALLER.shareCreate, maxBodyBytes: 1_000_000 },
+  shareRead: { name: 'share-read', perCaller: PER_CALLER.shareRead, maxBodyBytes: 0 },
   /** The Valhalla route endpoint, kept for comparison. */
-  valhallaRoute: { name: 'valhalla-route', perCaller: [{ max: 20, windowSeconds: HOUR }], maxBodyBytes: 100_000 },
+  valhallaRoute: { name: 'valhalla-route', perCaller: PER_CALLER.valhallaRoute, maxBodyBytes: 100_000 },
 } satisfies Record<string, RouteLimits>
 
 export function rateLimitsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

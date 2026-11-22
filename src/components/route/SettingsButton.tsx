@@ -1,13 +1,14 @@
 'use client'
 
 import { useEffect, useRef, useState } from 'react'
-import { Settings } from 'lucide-react'
+import { Gauge, Settings } from 'lucide-react'
 import { Button } from '@/components/ui/button'
 import { IconTip } from '@/components/ui/icon-tip'
 import { DEFAULT_PACE_MIN_PER_MILE, validPace } from '@/lib/pace'
 import { formatPaceIn, paceFromUnit, type DistanceUnit } from '@/lib/units'
 import { useAppStore } from '@/lib/store'
 import { useProfileStore } from '@/lib/profile-store'
+import { describeLimits, PER_CALLER } from '@/lib/rate-limits'
 
 /** "9:30" or "9.5" per mile or km → minutes per mile; null when it isn't a pace. */
 function parsePace(text: string, unit: DistanceUnit): number | null {
@@ -16,6 +17,14 @@ function parsePace(text: string, unit: DistanceUnit): number | null {
   const decimal = Number(text)
   return text.trim() !== '' && Number.isFinite(decimal) ? validPace(paceFromUnit(decimal, unit)) : null
 }
+
+/** What one person may do, as enforced by the API (lib/rate-limits.ts). */
+const USAGE_LIMITS = [
+  { label: 'Messages', limits: PER_CALLER.parse },
+  { label: 'Route plans', limits: PER_CALLER.generate },
+  { label: 'Stops added on the map', limits: PER_CALLER.addStop },
+  { label: 'Share links', limits: PER_CALLER.shareCreate },
+]
 
 const UNIT_OPTIONS: Array<{ value: DistanceUnit; label: string }> = [
   { value: 'mi', label: 'Miles · feet' },
@@ -154,6 +163,30 @@ export function SettingsButton() {
               )}
             </div>
           </div>
+
+          <section aria-labelledby="usage-limits" className="border-t border-stone-200 pt-3 dark:border-stone-700">
+            <p
+              id="usage-limits"
+              className="flex items-center gap-1.5 text-xs font-medium uppercase tracking-wide text-stone-400"
+            >
+              <Gauge className="h-3.5 w-3.5" aria-hidden />
+              Usage limits
+            </p>
+            <p className="mb-1.5 mt-0.5 text-xs text-stone-500 dark:text-stone-400">
+              StridePlot is free, so each person has a fair share:
+            </p>
+            <dl className="grid grid-cols-[auto_1fr] gap-x-3 gap-y-0.5 text-xs">
+              {USAGE_LIMITS.map(({ label, limits }) => (
+                <div key={label} className="contents">
+                  <dt className="text-stone-600 dark:text-stone-300">{label}</dt>
+                  <dd className="whitespace-nowrap text-right tabular-nums text-stone-500 dark:text-stone-400">{describeLimits(limits)}</dd>
+                </div>
+              ))}
+            </dl>
+            <p className="mt-1.5 text-xs text-stone-500 dark:text-stone-400">
+              There&apos;s also a daily total for everyone. If you reach a limit, I&apos;ll say when you can try again.
+            </p>
+          </section>
         </div>
       )}
     </div>

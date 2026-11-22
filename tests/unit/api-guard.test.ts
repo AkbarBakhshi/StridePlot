@@ -8,6 +8,7 @@ import {
   readJsonBody,
   type RouteLimits,
 } from '@/lib/api-guard'
+import { describeLimits, PER_CALLER } from '@/lib/rate-limits'
 
 const limits: RouteLimits = {
   name: 'test',
@@ -92,5 +93,12 @@ describe('readJsonBody', () => {
   it('refuses a body that is not JSON', async () => {
     const result = await readJsonBody(post('not json'), limits)
     expect('response' in result && result.response.status).toBe(400)
+  })
+})
+
+describe('describeLimits', () => {
+  it('reads the limits Settings shows, from the numbers the server enforces', () => {
+    expect(describeLimits(PER_CALLER.parse)).toBe('30 an hour · 100 a day')
+    expect(describeLimits(PER_CALLER.shareCreate)).toBe('20 an hour')
   })
 })
