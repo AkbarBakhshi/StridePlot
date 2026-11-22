@@ -30,9 +30,10 @@ export function MapDock({ routeCard, onOpenChat }: { routeCard: React.ReactNode;
       className="pointer-events-none absolute z-20 flex flex-col"
       style={{ left: MAP_DOCK_MARGIN, top: MAP_DOCK_MARGIN, bottom: MAP_DOCK_MARGIN, width: MAP_DOCK_WIDTH }}
     >
+      {/* Not overflow-hidden: the header's menus (settings, history…) open past the dock's edge. */}
       <section
         aria-label="Route and chat"
-        className="pointer-events-auto flex max-h-full flex-col overflow-hidden rounded-2xl border border-stone-200 bg-white/95 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-left-4 duration-300 dark:border-stone-700 dark:bg-stone-900/95"
+        className="pointer-events-auto flex max-h-full flex-col rounded-2xl border border-stone-200 bg-white/95 shadow-xl backdrop-blur-md animate-in fade-in slide-in-from-left-4 duration-300 dark:border-stone-700 dark:bg-stone-900/95"
       >
         <div className="flex min-w-0 items-center gap-1.5 border-b border-stone-200 px-3 py-2.5 dark:border-stone-800">
           <IconTip label="Expand chat (⌘B)">
