@@ -19,7 +19,7 @@ import { surfaceLinesFromFeatures } from '@/lib/surface-line'
 import { useProfileStore } from '@/lib/profile-store'
 import { formatDistance, formatMarker, KM_PER_MILE, type DistanceUnit } from '@/lib/units'
 import { loadMapView, saveMapView } from '@/lib/map-view'
-import { locateErrorMessage, locationBlocked, locationBlockedMessage } from '@/lib/location'
+import { locateErrorMessage } from '@/lib/location'
 import { useAppStore } from '@/lib/store'
 import { createLocateControl, userDotElement } from './locate-control'
 
@@ -452,10 +452,11 @@ export function RouteMap({
         useAppStore.getState().setUserLocation({ lat, lng, name: null, at: Date.now() })
       // "Show my location": asks the browser (which prompts the first time), then flies there.
       map.addControl(
-        createLocateControl(async (button) => {
+        createLocateControl((button) => {
           if (!navigator.geolocation) return setLocateNotice(locateErrorMessage('unsupported'))
-          // The browser won't ask again once blocked; say how to allow it.
-          if (await locationBlocked()) return setLocateNotice(locationBlockedMessage())
+          // Always ask: Safari can report "denied" from the permissions API after the runner has
+          // allowed it (until a reload, or while iOS's own setting is off). Only a failed request
+          // says it is blocked, and `locateErrorMessage` then says how to allow it.
           setLocateNotice(null)
           button.classList.add('is-locating')
           navigator.geolocation.getCurrentPosition(

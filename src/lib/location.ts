@@ -87,14 +87,3 @@ export function locateErrorMessage(code: number | 'unsupported', device: Device 
   if (code === 1) return locationBlockedMessage(device)
   return "Couldn't find your location just now. Check that location services are on, then try again."
 }
-
-/** Whether the browser has blocked location for this site; false when it can't say. */
-export async function locationBlocked(): Promise<boolean> {
-  try {
-    const { state } = await navigator.permissions.query({ name: 'geolocation' })
-    return state === 'denied'
-  } catch {
-    // No permissions API (older Safari): just ask.
-    return false
-  }
-}

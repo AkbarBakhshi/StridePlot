@@ -586,27 +586,14 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
             }
             signal.throwIfAborted()
 
-            if (permissionState === 'denied') {
-              const errMsg: ChatMessage = {
-                id: makeId(),
-                role: 'assistant',
-                content: locationBlockedChatMessage(),
-                timestamp: Date.now(),
-                type: 'error',
-              }
-              set((s) => ({
-                messages: [...s.messages.filter((m) => !m.isTyping), errMsg],
-                loadingPhase: 'error',
-                loadingPipelineStep: null,
-                loadingPipelineDetail: '',
-              }))
-              return
-            }
-
+            // Asked even when the permissions API says "denied": Safari can say so after the runner
+            // has allowed it. A request that fails with code 1 gets the how-to-allow message below.
             const locationMsg =
               permissionState === 'granted'
                 ? 'Using your saved location permission — detecting coordinates...'
-                : 'Requesting your location — please allow access in the browser prompt...'
+                : permissionState === 'denied'
+                  ? 'Finding your location…'
+                  : 'Requesting your location — please allow access in the browser prompt...'
             set({
               loadingPhase: 'generating',
               loadingPipelineStep: 'start',
