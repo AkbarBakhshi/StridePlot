@@ -18,9 +18,9 @@ export const FEEDBACK_FIELDS = {
   /** "What were you using?": Phone · Computer · Tablet. */
   device: 'entry.1407354355',
   /** "What did you ask for?" */
-  request: '',
+  request: 'entry.1053689433',
   /** "Where were you planning a run?" */
-  area: '',
+  area: 'entry.1570238966',
 }
 
 export type FeedbackDevice = 'Phone' | 'Computer' | 'Tablet'
