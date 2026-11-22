@@ -8,6 +8,7 @@ import type {
   Map as MapLibreMap,
   MapLayerMouseEvent,
   MapMouseEvent,
+  Marker,
   Popup,
 } from 'maplibre-gl'
 import type { AddStopResponse, AvoidedSection, LiveRoute, RoutePoiType, StopPlace } from '@/lib/types'
@@ -18,6 +19,7 @@ import { surfaceLinesFromFeatures } from '@/lib/surface-line'
 import { useProfileStore } from '@/lib/profile-store'
 import { formatDistance, formatMarker, KM_PER_MILE, type DistanceUnit } from '@/lib/units'
 import { loadMapView, saveMapView } from '@/lib/map-view'
+import { createLocateControl, LOCATION_BLOCKED, locateErrorMessage, userDotElement } from './locate-control'
 
 const POI_SOURCE_ID = 'route-pois-source'
 const POI_MAJOR_LAYER_ID = 'route-pois-major'
@@ -201,6 +203,10 @@ const SHEET_REFIT_PX = 40
 /** The sheet animates for 300 ms; frame once it has settled. */
 /** How close the map opens on the runner's location: a few streets each way. */
 const LOCATED_ZOOM = 14
+/** How close the location button zooms: a street or two each way (never out from closer). */
+const LOCATE_ZOOM = 15
+/** How long a location message stays up. */
+const LOCATE_NOTICE_MS = 10_000
 const SHEET_SETTLE_MS = 350
 
 export function RouteMap({
@@ -254,6 +260,9 @@ export function RouteMap({
   const appliedStyleRef = useRef<string | null>(null)
   const layerListenersRef = useRef<LayerListener[]>([])
   const [isLoaded, setIsLoaded] = useState(false)
+  /** Why the location button couldn't find the runner, shown over the map for a while. */
+  const [locateNotice, setLocateNotice] = useState<string | null>(null)
+  const userDotRef = useRef<Marker | null>(null)
   /**
    * Bumped each time a style finishes loading. A new style drops every layer the app added;
    * a cached one can load before React renders the map as hidden, so `isLoaded` alone may
@@ -432,6 +441,44 @@ export function RouteMap({
         new maplibre.NavigationControl({ showCompass: false }),
         'top-right'
       )
+
+      const showUserDot = (lng: number, lat: number) => {
+        userDotRef.current ??= new maplibre.Marker({ element: userDotElement() })
+        userDotRef.current.setLngLat([lng, lat]).addTo(map)
+      }
+      // "Show my location": asks the browser (which prompts the first time), then flies there.
+      map.addControl(
+        createLocateControl(async (button) => {
+          if (!navigator.geolocation) return setLocateNotice(locateErrorMessage('unsupported'))
+          try {
+            const { state } = await navigator.permissions.query({ name: 'geolocation' })
+            // The browser won't ask again once blocked; say how to allow it.
+            if (state === 'denied') return setLocateNotice(LOCATION_BLOCKED)
+          } catch {
+            // No permissions API (older Safari): just ask.
+          }
+          setLocateNotice(null)
+          button.classList.add('is-locating')
+          navigator.geolocation.getCurrentPosition(
+            ({ coords }) => {
+              button.classList.remove('is-locating')
+              if (mapRef.current !== map) return
+              showUserDot(coords.longitude, coords.latitude)
+              map.flyTo({
+                center: [coords.longitude, coords.latitude],
+                zoom: Math.max(map.getZoom(), LOCATE_ZOOM),
+                duration: 1200,
+              })
+            },
+            (error) => {
+              button.classList.remove('is-locating')
+              setLocateNotice(locateErrorMessage(error.code))
+            },
+            { enableHighAccuracy: true, timeout: 15_000, maximumAge: 60_000 }
+          )
+        }),
+        'top-right'
+      )
       map.addControl(
         new maplibre.AttributionControl({ compact: true }),
         'bottom-right'
@@ -476,7 +523,9 @@ export function RouteMap({
         map.on('movestart', onMoveStart)
         navigator.geolocation.getCurrentPosition(
           ({ coords }) => {
-            if (moved || framedRef.current || mapRef.current !== map) return
+            if (mapRef.current !== map) return
+            showUserDot(coords.longitude, coords.latitude)
+            if (moved || framedRef.current) return
             map.easeTo({ center: [coords.longitude, coords.latitude], zoom: LOCATED_ZOOM, duration: 800 })
           },
           () => {
@@ -498,6 +547,7 @@ export function RouteMap({
         mapRef.current.remove()
         mapRef.current = null
       }
+      userDotRef.current = null
       setMapInstance(null)
       setIsLoaded(false)
     }
@@ -1102,8 +1152,32 @@ export function RouteMap({
     }
   }, [route, alternatives, avoidedSections, isLoaded, styleVersion, dark, colors, units, showNearby, nearbyStops])
 
+  useEffect(() => {
+    if (!locateNotice) return
+    const timer = setTimeout(() => setLocateNotice(null), LOCATE_NOTICE_MS)
+    return () => clearTimeout(timer)
+  }, [locateNotice])
+
   return (
     <div className="relative h-full w-full">
+      {locateNotice && (
+        <div
+          role="status"
+          className="absolute top-14 z-20 flex w-max max-w-[min(24rem,calc(100%-1.5rem))] -translate-x-1/2 items-start gap-2 rounded-lg bg-white px-3 py-2 text-sm text-stone-800 shadow-lg ring-1 ring-stone-200 dark:bg-stone-900 dark:text-stone-100 dark:ring-stone-700"
+          // Centred on the part of the map not under a side panel.
+          style={{ left: `calc(50% + ${leftInset / 2}px)` }}
+        >
+          <span className="min-w-0 flex-1">{locateNotice}</span>
+          <button
+            type="button"
+            onClick={() => setLocateNotice(null)}
+            aria-label="Dismiss"
+            className="-mr-1 rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-50"
+          >
+            <X className="h-4 w-4" />
+          </button>
+        </div>
+      )}
       {!isLoaded && (
         <div className="absolute inset-0 z-10 flex items-center justify-center bg-stone-100 dark:bg-stone-900">
           <div className="h-8 w-8 animate-spin rounded-full border-2 border-stone-300 border-t-green-600" />

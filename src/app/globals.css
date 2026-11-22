@@ -166,6 +166,38 @@ html.dark .maplibregl-popup-anchor-right .maplibregl-popup-tip {
 .dark .maplibregl-ctrl-icon {
   filter: invert(1);
 }
+/* "Show my location" (components/map/locate-control.ts): an inline icon in the text colour. */
+.maplibregl-ctrl-group button.strideplot-locate {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  color: #333;
+}
+.dark .maplibregl-ctrl-group button.strideplot-locate {
+  color: var(--popover-foreground);
+}
+.strideplot-locate.is-locating svg {
+  color: #2563eb;
+  animation: strideplot-locating 1s ease-in-out infinite;
+}
+@keyframes strideplot-locating {
+  50% {
+    opacity: 0.35;
+  }
+}
+@media (prefers-reduced-motion: reduce) {
+  .strideplot-locate.is-locating svg {
+    animation: none;
+  }
+}
+.strideplot-user-dot {
+  width: 18px;
+  height: 18px;
+  border-radius: 50%;
+  background: #2563eb;
+  border: 3px solid #fff;
+  box-shadow: 0 0 0 6px rgb(37 99 235 / 0.2), 0 1px 4px rgb(0 0 0 / 0.35);
+}
 .dark .maplibregl-ctrl-attrib.maplibregl-compact {
   background: var(--popover);
   color: var(--popover-foreground);
