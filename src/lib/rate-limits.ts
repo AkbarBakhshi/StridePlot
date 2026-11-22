@@ -14,19 +14,23 @@ export const HOUR = 3600
 export const DAY = 24 * HOUR
 
 export const PER_CALLER = {
-  /** Every message: each is one Anthropic request. */
+  /**
+   * Every message: each is one Anthropic request. A run takes 4–6 (the request and a few
+   * changes), a day of planning 10–20. Limits are per IP address, and phones on mobile
+   * networks, offices and campuses share one, so this leaves room for several people.
+   */
   parse: [
-    { max: 30, windowSeconds: HOUR },
-    { max: 100, windowSeconds: DAY },
+    { max: 20, windowSeconds: HOUR },
+    { max: 50, windowSeconds: DAY },
   ],
-  /** Planning routes: up to 160 GraphHopper calls each. */
+  /** Planning routes: up to 160 GraphHopper calls each. Map actions ("Avoid this section") plan without a message. */
   generate: [
-    { max: 40, windowSeconds: HOUR },
-    { max: 150, windowSeconds: DAY },
+    { max: 25, windowSeconds: HOUR },
+    { max: 60, windowSeconds: DAY },
   ],
   addStop: [{ max: 60, windowSeconds: HOUR }],
   geocode: [{ max: 40, windowSeconds: HOUR }],
-  shareCreate: [{ max: 20, windowSeconds: HOUR }],
+  shareCreate: [{ max: 10, windowSeconds: HOUR }],
   shareRead: [{ max: 120, windowSeconds: HOUR }],
   valhallaRoute: [{ max: 20, windowSeconds: HOUR }],
 } satisfies Record<string, Limit[]>

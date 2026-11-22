@@ -98,7 +98,7 @@ describe('readJsonBody', () => {
 
 describe('describeLimits', () => {
   it('reads the limits Settings shows, from the numbers the server enforces', () => {
-    expect(describeLimits(PER_CALLER.parse)).toBe('30 an hour · 100 a day')
-    expect(describeLimits(PER_CALLER.shareCreate)).toBe('20 an hour')
+    expect(describeLimits(PER_CALLER.parse)).toBe('20 an hour · 50 a day')
+    expect(describeLimits(PER_CALLER.shareCreate)).toBe('10 an hour')
   })
 })
