@@ -42,13 +42,3 @@ export function userDotElement(): HTMLDivElement {
   dot.setAttribute('aria-label', 'Your location')
   return dot
 }
-
-export const LOCATION_BLOCKED =
-  "Location is blocked for this site. Allow it in your browser's site settings (on a computer, the icon at the left of the address bar), then tap the location button again."
-
-/** What to tell the runner when the browser gives no location. */
-export function locateErrorMessage(code: number | 'unsupported'): string {
-  if (code === 'unsupported') return "This browser can't share your location."
-  if (code === 1) return LOCATION_BLOCKED
-  return "Couldn't find your location just now. Check that location services are on, then try again."
-}

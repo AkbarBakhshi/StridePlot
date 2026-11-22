@@ -19,7 +19,9 @@ import { surfaceLinesFromFeatures } from '@/lib/surface-line'
 import { useProfileStore } from '@/lib/profile-store'
 import { formatDistance, formatMarker, KM_PER_MILE, type DistanceUnit } from '@/lib/units'
 import { loadMapView, saveMapView } from '@/lib/map-view'
-import { createLocateControl, LOCATION_BLOCKED, locateErrorMessage, userDotElement } from './locate-control'
+import { LOCATION_BLOCKED, locateErrorMessage, locationBlocked } from '@/lib/location'
+import { useAppStore } from '@/lib/store'
+import { createLocateControl, userDotElement } from './locate-control'
 
 const POI_SOURCE_ID = 'route-pois-source'
 const POI_MAJOR_LAYER_ID = 'route-pois-major'
@@ -262,7 +264,9 @@ export function RouteMap({
   const [isLoaded, setIsLoaded] = useState(false)
   /** Why the location button couldn't find the runner, shown over the map for a while. */
   const [locateNotice, setLocateNotice] = useState<string | null>(null)
+  /** The blue dot, drawn wherever the map or the chat last found the runner. */
   const userDotRef = useRef<Marker | null>(null)
+  const userLocation = useAppStore((s) => s.userLocation)
   /**
    * Bumped each time a style finishes loading. A new style drops every layer the app added;
    * a cached one can load before React renders the map as hidden, so `isLoaded` alone may
@@ -442,28 +446,23 @@ export function RouteMap({
         'top-right'
       )
 
-      const showUserDot = (lng: number, lat: number) => {
-        userDotRef.current ??= new maplibre.Marker({ element: userDotElement() })
-        userDotRef.current.setLngLat([lng, lat]).addTo(map)
-      }
+      userDotRef.current = new maplibre.Marker({ element: userDotElement() })
+      // Shared with the chat, so "from my current location" starts here without asking again.
+      const foundRunner = (lng: number, lat: number) =>
+        useAppStore.getState().setUserLocation({ lat, lng, name: null, at: Date.now() })
       // "Show my location": asks the browser (which prompts the first time), then flies there.
       map.addControl(
         createLocateControl(async (button) => {
           if (!navigator.geolocation) return setLocateNotice(locateErrorMessage('unsupported'))
-          try {
-            const { state } = await navigator.permissions.query({ name: 'geolocation' })
-            // The browser won't ask again once blocked; say how to allow it.
-            if (state === 'denied') return setLocateNotice(LOCATION_BLOCKED)
-          } catch {
-            // No permissions API (older Safari): just ask.
-          }
+          // The browser won't ask again once blocked; say how to allow it.
+          if (await locationBlocked()) return setLocateNotice(LOCATION_BLOCKED)
           setLocateNotice(null)
           button.classList.add('is-locating')
           navigator.geolocation.getCurrentPosition(
             ({ coords }) => {
               button.classList.remove('is-locating')
+              foundRunner(coords.longitude, coords.latitude)
               if (mapRef.current !== map) return
-              showUserDot(coords.longitude, coords.latitude)
               map.flyTo({
                 center: [coords.longitude, coords.latitude],
                 zoom: Math.max(map.getZoom(), LOCATE_ZOOM),
@@ -523,8 +522,8 @@ export function RouteMap({
         map.on('movestart', onMoveStart)
         navigator.geolocation.getCurrentPosition(
           ({ coords }) => {
+            foundRunner(coords.longitude, coords.latitude)
             if (mapRef.current !== map) return
-            showUserDot(coords.longitude, coords.latitude)
             if (moved || framedRef.current) return
             map.easeTo({ center: [coords.longitude, coords.latitude], zoom: LOCATED_ZOOM, duration: 800 })
           },
@@ -1151,6 +1150,14 @@ export function RouteMap({
       layerListenersRef.current = []
     }
   }, [route, alternatives, avoidedSections, isLoaded, styleVersion, dark, colors, units, showNearby, nearbyStops])
+
+  // The blue dot follows the shared location, whether the map or a chat request found it.
+  useEffect(() => {
+    const map = mapInstance
+    const dot = userDotRef.current
+    if (!map || !dot || !userLocation) return
+    dot.setLngLat([userLocation.lng, userLocation.lat]).addTo(map)
+  }, [mapInstance, userLocation])
 
   useEffect(() => {
     if (!locateNotice) return

@@ -21,6 +21,7 @@ import { validPace } from './pace'
 import { describeParsed, describeRemembered } from './parsed-summary'
 import { buildRouteFacts } from './route-facts'
 import { useProfileStore } from './profile-store'
+import { isFreshLocation, LOCATION_BLOCKED_CHAT, type UserLocation } from './location'
 
 const METERS_PER_MILE = 1609.344
 
@@ -62,8 +63,11 @@ interface AppState {
   /** Stable id for the open chat, so follow-ups update one history entry instead of starting another. */
   conversationId: string
   messages: ChatMessage[]
-  homeLat: number | null
-  homeLng: number | null
+  /**
+   * Where the runner is, found by the map ("Show my location", first visit) or by a chat request
+   * from their current location. Not saved: a reload asks the browser again (no prompt once allowed).
+   */
+  userLocation: UserLocation | null
   /** Centre of the map, used to look for named places before the runner's location is known. */
   mapCenter: { lat: number; lng: number } | null
   /** Parsed parameters behind the route currently on the map. */
@@ -103,7 +107,7 @@ interface AppState {
   openSharedRoute: (shared: SharedRoute) => void
   prefillPrompt: (prompt: string) => void
   clearDraftPrompt: () => void
-  setHome: (lat: number, lng: number) => void
+  setUserLocation: (location: UserLocation) => void
   setMapCenter: (center: { lat: number; lng: number }) => void
   setPinnedStart: (start: { lat: number; lng: number } | null) => void
   /** "Start runs here" on the map: re-plan the run on the map from there, or say the next one will start there. */
@@ -270,8 +274,7 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
     routeHistory: [],
     conversationId: makeId(),
     messages: [],
-    homeLat: null,
-    homeLng: null,
+    userLocation: null,
     mapCenter: null,
     lastParsed: null,
     lastRequest: null,
@@ -431,7 +434,7 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
       set((s) => ({ avoidedSections: s.avoidedSections.filter((section) => section.id !== id) })),
 
     submitPrompt: async (prompt: string) => {
-      const { homeLat, homeLng, messages, currentRoute, lastParsed, routeVariation, loadingPhase } = get()
+      const { userLocation: knownLocation, messages, currentRoute, lastParsed, routeVariation, loadingPhase } = get()
       if (loadingPhase === 'parsing' || loadingPhase === 'generating') return
       const controller = new AbortController()
       const { signal } = controller
@@ -466,8 +469,7 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
           route: m.routeFacts,
         }))
 
-      const userLocation =
-        homeLat !== null && homeLng !== null ? { lat: homeLat, lng: homeLng } : undefined
+      const userLocation = knownLocation ? { lat: knownLocation.lat, lng: knownLocation.lng } : undefined
 
       const lastStartName =
         [...messages].reverse().find((m) => m.routeFacts)?.routeFacts?.start_name ?? null
@@ -519,10 +521,13 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
         }
 
         // Resolve start location: geocoded → home → geolocation
-        let start = geocoded.start as { lat: number; lng: number } | null
+        // The server fills "my current location" from the location sent with the request; that is
+        // decided here instead, so a dropped pin still wins and an old location is found again.
+        const geocodedStart = geocoded.start?.raw_query === 'current' ? null : geocoded.start
+        let start = geocodedStart as { lat: number; lng: number } | null
         const startLocationType = parsed.start_location?.type
         // Will hold the human-readable start name shown to the user
-        let startDisplayName: string | null = geocoded.start?.display_name ?? null
+        let startDisplayName: string | null = geocodedStart?.display_name ?? null
 
         const namedStart = parsed.start_location?.address ?? parsed.start_location?.place_name
         if (!start && startLocationType !== 'current' && namedStart) {
@@ -551,12 +556,23 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
         }
 
         if (!start) {
-          if (homeLat !== null && homeLng !== null) {
-            start = { lat: homeLat, lng: homeLng }
+          const known = get().userLocation
+          if (isFreshLocation(known)) {
+            // Found a moment ago, by the map or an earlier request: no need to ask the browser again.
+            start = { lat: known.lat, lng: known.lng }
+            let placeName = known.name
+            if (!placeName) {
+              set({ loadingPhase: 'generating', loadingPipelineStep: 'start', loadingPipelineDetail: 'Starting from your location…' })
+              placeName = await reverseGeocode(known.lat, known.lng)
+              if (signal.aborted) return
+              const latest = get().userLocation
+              if (latest?.at === known.at) set({ userLocation: { ...latest, name: placeName } })
+            }
+            startDisplayName = placeName
             set({
               loadingPhase: 'generating',
               loadingPipelineStep: 'route',
-              loadingPipelineDetail: 'Finding paths and scoring surfaces…',
+              loadingPipelineDetail: `Building route from ${placeName}…`,
             })
           } else if (typeof navigator !== 'undefined' && navigator.geolocation) {
             // Check whether the browser will show a permission dialog or use a cached grant.
@@ -574,8 +590,7 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
               const errMsg: ChatMessage = {
                 id: makeId(),
                 role: 'assistant',
-                content:
-                  "Location access is blocked in your browser. Please enable it in your browser settings, or include a specific address in your request (e.g., 'starting from 123 Main St, Zionsville').",
+                content: LOCATION_BLOCKED_CHAT,
                 timestamp: Date.now(),
                 type: 'error',
               }
@@ -606,20 +621,26 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
                 })
               })
               start = { lat: pos.coords.latitude, lng: pos.coords.longitude }
-              set({ homeLat: pos.coords.latitude, homeLng: pos.coords.longitude })
+              const found: UserLocation = { lat: pos.coords.latitude, lng: pos.coords.longitude, name: null, at: Date.now() }
+              // The map draws its blue dot from this too.
+              set({ userLocation: found })
               if (signal.aborted) return
               // Reverse geocode so the user can see and verify what location was detected
               const placeName = await reverseGeocode(pos.coords.latitude, pos.coords.longitude)
               if (signal.aborted) return
+              if (get().userLocation?.at === found.at) set({ userLocation: { ...found, name: placeName } })
               startDisplayName = placeName
               set({
                 loadingPipelineStep: 'route',
                 loadingPipelineDetail: `Building route from ${placeName}…`,
               })
-            } catch {
+            } catch (error) {
               if (signal.aborted) return
-              const hint =
-                startLocationType === 'current' || startLocationType === 'home'
+              // Blocked at the prompt just now: say how to allow it, as the map does.
+              const blocked = (error as Partial<GeolocationPositionError>)?.code === 1
+              const hint = blocked
+                ? LOCATION_BLOCKED_CHAT
+                : startLocationType === 'current' || startLocationType === 'home'
                   ? "I couldn't access your location — try enabling location services, or include a specific address in your request (e.g., 'starting from 123 Main St, Zionsville')."
                   : "I couldn't determine a start location. Please include an address or neighborhood in your request."
               const errMsg: ChatMessage = {
@@ -820,7 +841,7 @@ const createAppState: StateCreator<AppState, [['zustand/persist', unknown]]> = (
 
     clearDraftPrompt: () => set({ draftPrompt: null }),
 
-    setHome: (lat, lng) => set({ homeLat: lat, homeLng: lng }),
+    setUserLocation: (location) => set({ userLocation: location }),
 
     setMapCenter: (center) => set({ mapCenter: center }),
 
