@@ -7,7 +7,7 @@ Two pieces go live separately:
 
 **What it costs** (November 2026): the GraphHopper server about $7–9 a month, prepaid for 1–2 years (Hostinger KVM 2, step 1; it renews at about $15); the `strideplot.com` domain on Namecheap; Vercel's Hobby plan and Upstash Redis free (Hobby is for non-commercial use; Vercel Pro is $20 a month); Mapbox free up to its monthly quotas; Anthropic per message, capped by the daily limit and your console spend limit.
 
-**Addresses:** the app at **`https://strideplot.com`** (Vercel), GraphHopper at **`https://gh.strideplot.com`** (your server). DNS for both is set in Namecheap.
+**Addresses:** the app at **`https://strideplot.com`** (Vercel; it forwards to `https://www.strideplot.com`), also at Vercel's own address **`https://stride-plot.vercel.app`** (project `stride-plot`); GraphHopper at **`https://gh.strideplot.com`** (your server). DNS for both is set in Namecheap. The code is on GitHub at `AkbarBakhshi/StridePlot`, and pushes to `main` deploy.
 
 **The server:** **`<server-ip>`**, a Hostinger KVM 2 in Boston running Ubuntu 26.04 with Docker, set up on 2026-11-22. The commands below use this address; if the server is ever replaced, change it here and in Namecheap's `gh` record.
 
@@ -117,7 +117,7 @@ The API routes read `data/` (about 19 MB, built by `npm run extract-osm-data`): 
 
 1. Push the repo to GitHub (`git push`).
 2. On vercel.com: **Add New… → Project**, import the repo. It detects Next.js; keep the defaults (build `next build`, root `./`).
-3. **Environment variables** (Settings → Environment Variables, for Production and Preview). Set them **before** the first deploy, since `NEXT_PUBLIC_*` values are baked in at build time:
+3. **Environment variables** (Settings → Environment Variables, for Production and Preview). Variables only reach deployments built **after** they're added, and `NEXT_PUBLIC_*` values are baked in at build time. Vercel's import screen deploys straight away, so if you add them afterwards, **redeploy** (Deployments → the latest → ⋯ → Redeploy, or push a commit). Until then the site loads but every message fails (no Anthropic key) and routes say "The routing service is unavailable" (no GraphHopper address):
 
    | Name | Value |
    |---|---|
@@ -144,9 +144,11 @@ The API routes read `data/` (about 19 MB, built by `npm run extract-osm-data`): 
    - rate limits are counted per serverless instance, so a determined caller gets more than the limit;
    - share links live in one instance's memory: they often won't open and every deploy clears them. The Vercel logs say `No Upstash Redis configured` when this is the case.
 
-   To use Redis locally too, copy the two variables into `.env.local`.
+   Connecting the GitHub repo may offer this for you: Vercel spots the Upstash code and walks you through creating and connecting the database. That's the same result.
+
+   Locally the app doesn't need Redis: without it, limits and share links live in memory. To use it anyway, take `KV_REST_API_URL` and `KV_REST_API_TOKEN` from the **Upstash console** (console.upstash.com → the database → **REST API**), not from Vercel, which hides sensitive values once saved, and put them in `.env.local`. Development then shares the live site's share links and rate-limit counts.
 5. **Function region** (Settings → Functions → Function Region): keep **Washington, D.C. (iad1)**, the default, next to the server in Boston (or New York, or Manassas).
-6. **Deploy.** Later pushes to `main` deploy automatically.
+6. **Deploy** (or redeploy, if the variables went in after the first deploy). Later pushes to `main` deploy automatically.
 
 The slow API routes allow 60 s (`maxDuration`); planning a route takes 2–6 s with the server close by.
 
@@ -165,7 +167,7 @@ Share links use the address the page was opened at, so once the domain works the
 
 ## 6. Lock down the Mapbox token
 
-`NEXT_PUBLIC_MAPBOX_TOKEN` is visible to anyone who opens the site. In the Mapbox account (**Tokens**), edit that token and add **URL restrictions**: `https://strideplot.com`, `https://www.strideplot.com`, and your Vercel preview address (e.g. `https://strideplot.vercel.app`) if you test there.
+`NEXT_PUBLIC_MAPBOX_TOKEN` is visible to anyone who opens the site. In the Mapbox account (**Tokens**), edit that token and add **URL restrictions**: `https://strideplot.com`, `https://www.strideplot.com`, and `https://stride-plot.vercel.app` if you test on Vercel's address.
 
 Leave `MAPBOX_ACCESS_TOKEN` (the server's token) unrestricted: it never reaches the browser, and Mapbox would refuse a restricted token there because server requests carry no site address. If place names stop resolving ("I couldn't find …"), check that the two tokens are different and only the public one is restricted.
 
