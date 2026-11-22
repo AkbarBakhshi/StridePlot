@@ -139,7 +139,7 @@ The API routes read `data/` (about 20 MB, built by `npm run extract-osm-data`), 
    | `ROUTE_DAILY_LIMIT` | route plans per day for everyone together (default 3000) |
    | `RATE_LIMIT` | `off` turns the limits off (they're on in production by default) |
    | `SHARE_TTL_DAYS` | how long a share link lasts (default 30) |
-   | `NEXT_PUBLIC_FEEDBACK_FORM_URL` | the Google Form embed link for the Feedback button, if it isn't set in `src/lib/feedback.ts` (needs a redeploy) |
+   | `NEXT_PUBLIC_FEEDBACK_FORM_URL` | only to swap in a different Google Form for the Feedback button (the form is set in `src/lib/feedback.ts`; needs a redeploy) |
 
 4. **Redis, for rate limits and share links:** Vercel → Storage (or Marketplace) → **Upstash for Redis** → create a database in the same region as your functions (**US East, Virginia — `us-east-1`**), and **connect it to this project** for Production and Preview. The free plan is enough: a shared route is about 50 KB for 6 mi, and links expire. It adds `KV_REST_API_URL` and `KV_REST_API_TOKEN` (or `UPSTASH_REDIS_REST_URL` / `_TOKEN`), which the app reads. Redeploy after connecting it. Without Redis the app still runs, but:
    - rate limits are counted per serverless instance, so a determined caller gets more than the limit;

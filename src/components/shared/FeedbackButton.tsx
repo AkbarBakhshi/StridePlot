@@ -2,8 +2,33 @@
 
 import { Dialog } from '@base-ui/react/dialog'
 import { MessageSquareHeart, X } from 'lucide-react'
-import { FEEDBACK_FORM_URL } from '@/lib/feedback'
+import { useState } from 'react'
+import { deviceFromBrowser, FEEDBACK_FORM_URL, feedbackFormUrl } from '@/lib/feedback'
+import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
+
+/**
+ * The form, filled in with the device, the runner's latest request and where the route starts.
+ * Read once when the pop-up opens, so the frame doesn't reload while they type.
+ */
+function FeedbackForm() {
+  const [src] = useState(() => {
+    const { messages, lastRequest } = useAppStore.getState()
+    const request = messages.findLast((m) => m.role === 'user')?.content
+    // A start from a dropped pin has a description, not a place name.
+    const area = lastRequest?.start_name?.startsWith('the ') ? null : lastRequest?.start_name
+    return feedbackFormUrl({
+      device: deviceFromBrowser(navigator.userAgent, navigator.maxTouchPoints),
+      request,
+      area,
+    })
+  })
+  return (
+    <iframe src={src} title="Feedback form" className="min-h-0 w-full flex-1 bg-white">
+      Loading…
+    </iframe>
+  )
+}
 
 /**
  * A "Feedback" button that floats over the map in every layout, and opens the feedback form
@@ -41,14 +66,7 @@ export function FeedbackButton({ className }: { className?: string }) {
             </Dialog.Close>
           </div>
           {FEEDBACK_FORM_URL ? (
-            <iframe
-              src={FEEDBACK_FORM_URL}
-              title="Feedback form"
-              className="min-h-0 w-full flex-1 bg-white"
-              loading="lazy"
-            >
-              Loading…
-            </iframe>
+            <FeedbackForm />
           ) : (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 px-6 text-center">
               <MessageSquareHeart className="h-10 w-10 text-green-600" aria-hidden />
