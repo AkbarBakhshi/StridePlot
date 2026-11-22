@@ -25,6 +25,7 @@ import { mapStyleUrl } from '@/lib/mapbox'
 import { useTheme } from 'next-themes'
 import type { Map as MapLibreMap } from 'maplibre-gl'
 import { cn } from '@/lib/utils'
+import { openSheetHeights, settleSheet, type SheetSnap } from '@/lib/sheet-snap'
 
 // Dynamically import the map to avoid SSR issues
 const RouteMap = dynamic(
@@ -32,13 +33,13 @@ const RouteMap = dynamic(
   { ssr: false }
 )
 
-type SheetSnap = 'collapsed' | 'half' | 'full'
 /** Desktop: the chat in a sidebar, or the map full-width with a floating dock. */
 type Focus = 'chat' | 'map'
 
 /** Collapsed, the sheet is as tall as its handle and prompt box, so neither is cut off. */
 // Half is half the screen, but at least 26rem (up to 70%) so a short phone still has room for
 // the reply between the route card and the prompt.
+// Keep in step with `openSheetHeights` in lib/sheet-snap.ts, which drags settle against.
 const SHEET_HEIGHTS: Record<Exclude<SheetSnap, 'collapsed'>, string> = {
   half: 'max(50dvh, min(26rem, 70dvh))',
   full: '85dvh',
@@ -48,6 +49,22 @@ const MAP_PADDING = 60
 const SIDE_PANEL_QUERY = '(orientation: landscape) and (max-height: 500px)'
 /** Room the collapsed sheet takes at the bottom of the map, until it has been measured. */
 const COLLAPSED_SHEET_PX = 120
+/** A press that moves less than this is a tap on the handle, not a drag. */
+const DRAG_START_PX = 6
+/** Dragged this far above its collapsed height, the sheet shows its chat. */
+const DRAG_OPEN_PX = 48
+
+interface SheetDrag {
+  pointerId: number
+  startY: number
+  startHeight: number
+  collapsedHeight: number
+  lastY: number
+  lastTime: number
+  /** px/ms, positive downward. */
+  velocity: number
+  moved: boolean
+}
 
 export function AppShell({ coverage }: { coverage?: string }) {
   const currentRoute = useAppStore((s) => s.currentRoute)
@@ -81,6 +98,15 @@ export function AppShell({ coverage }: { coverage?: string }) {
     })
     sheetObserverRef.current.observe(node)
   }, [])
+  // Dragging the handle: the sheet follows the finger, then settles on the nearest height.
+  const [dragSize, setDragSize] = useState<{ height: number; collapsed: number } | null>(null)
+  const dragRef = useRef<SheetDrag | null>(null)
+  const collapsedHeightRef = useRef(COLLAPSED_SHEET_PX)
+  /** A drag ends with a click on the handle; that click is not a tap. */
+  const suppressClickRef = useRef(false)
+  useEffect(() => {
+    if (sheetSnap === 'collapsed' && dragSize === null) collapsedHeightRef.current = sheetSize.height
+  }, [sheetSnap, dragSize, sheetSize.height])
   // A phone on its side is too short for a bottom sheet: the sheet becomes a panel on the left.
   const sidePanel = useMediaQuery(SIDE_PANEL_QUERY)
   const [focus, setFocus] = useState<Focus>('chat')
@@ -95,7 +121,9 @@ export function AppShell({ coverage }: { coverage?: string }) {
 
   const showCenteredPrompt = mounted && !hasMessages && !currentRoute
   // The side panel is always open; the bottom sheet is open unless collapsed.
-  const sheetOpen = sidePanel || sheetSnap !== 'collapsed'
+  const sheetOpen =
+    sidePanel ||
+    (dragSize ? dragSize.height > dragSize.collapsed + DRAG_OPEN_PX : sheetSnap !== 'collapsed')
 
   useEffect(() => {
     void (async () => {
@@ -356,16 +384,77 @@ export function AppShell({ coverage }: { coverage?: string }) {
             ? 'bottom-0 left-0 top-0 w-[min(24rem,50vw)] rounded-r-3xl border-r border-stone-200 pl-[env(safe-area-inset-left)] dark:border-stone-700'
             : 'bottom-0 left-0 right-0 rounded-t-3xl border-t border-stone-200 pb-[env(safe-area-inset-bottom)] dark:border-stone-700'
         )}
-        style={sidePanel || sheetSnap === 'collapsed' ? undefined : { height: SHEET_HEIGHTS[sheetSnap] }}
+        style={
+          sidePanel
+            ? undefined
+            : dragSize
+              ? { height: dragSize.height, transition: 'none' }
+              : sheetSnap === 'collapsed'
+                ? undefined
+                : { height: SHEET_HEIGHTS[sheetSnap] }
+        }
       >
-        {/* Drag handle (not on the side panel, which is always open) */}
+        {/* Drag handle (not on the side panel, which is always open): drag to resize, tap to open or close */}
         <button
+          type="button"
           hidden={sidePanel}
-          className="flex w-full flex-col items-center pb-2 pt-3"
-          onClick={() =>
-            setSheetSnap(sheetSnap === 'collapsed' ? 'half' : sheetSnap === 'half' ? 'full' : 'collapsed')
-          }
-          aria-label={`${sheetSnap === 'collapsed' ? 'Expand' : 'Collapse'} bottom sheet`}
+          className="flex w-full cursor-grab touch-none select-none flex-col items-center pb-3 pt-3 active:cursor-grabbing"
+          onPointerDown={(event) => {
+            const sheet = event.currentTarget.parentElement
+            if (!sheet || (event.pointerType === 'mouse' && event.button !== 0)) return
+            event.currentTarget.setPointerCapture(event.pointerId)
+            const height = sheet.getBoundingClientRect().height
+            dragRef.current = {
+              pointerId: event.pointerId,
+              startY: event.clientY,
+              startHeight: height,
+              collapsedHeight: sheetSnap === 'collapsed' ? height : collapsedHeightRef.current,
+              lastY: event.clientY,
+              lastTime: event.timeStamp,
+              velocity: 0,
+              moved: false,
+            }
+          }}
+          onPointerMove={(event) => {
+            const drag = dragRef.current
+            if (!drag || drag.pointerId !== event.pointerId) return
+            const dy = event.clientY - drag.startY
+            if (!drag.moved && Math.abs(dy) < DRAG_START_PX) return
+            drag.moved = true
+            const dt = event.timeStamp - drag.lastTime
+            if (dt > 0) drag.velocity = 0.8 * ((event.clientY - drag.lastY) / dt) + 0.2 * drag.velocity
+            drag.lastY = event.clientY
+            drag.lastTime = event.timeStamp
+            const { full } = openSheetHeights(window.innerHeight)
+            setDragSize({
+              height: Math.min(full, Math.max(drag.collapsedHeight, drag.startHeight - dy)),
+              collapsed: drag.collapsedHeight,
+            })
+          }}
+          onPointerUp={(event) => {
+            const drag = dragRef.current
+            dragRef.current = null
+            if (!drag?.moved || drag.pointerId !== event.pointerId) return
+            suppressClickRef.current = true
+            // Held still before letting go: no flick.
+            const velocity = event.timeStamp - drag.lastTime > 100 ? 0 : drag.velocity
+            const heights = { collapsed: drag.collapsedHeight, ...openSheetHeights(window.innerHeight) }
+            const height = Math.min(heights.full, Math.max(drag.collapsedHeight, drag.startHeight - (event.clientY - drag.startY)))
+            setSheetSnap(settleSheet(height, velocity, heights))
+            setDragSize(null)
+          }}
+          onPointerCancel={() => {
+            dragRef.current = null
+            setDragSize(null)
+          }}
+          onClick={() => {
+            if (suppressClickRef.current) {
+              suppressClickRef.current = false
+              return
+            }
+            setSheetSnap(sheetSnap === 'collapsed' ? 'half' : 'collapsed')
+          }}
+          aria-label={sheetSnap === 'collapsed' ? 'Open the chat' : 'Close the chat'}
         >
           <div className="h-1 w-10 rounded-full bg-stone-300 dark:bg-stone-600" />
         </button>
