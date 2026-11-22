@@ -9,6 +9,8 @@ Two pieces go live separately:
 
 **Addresses:** the app at **`https://strideplot.com`** (Vercel), GraphHopper at **`https://gh.strideplot.com`** (your server). DNS for both is set in Namecheap.
 
+**The server:** **`<server-ip>`**, a Hostinger KVM 2 in Boston running Ubuntu 26.04 with Docker, set up on 2026-11-22. The commands below use this address; if the server is ever replaced, change it here and in Namecheap's `gh` record.
+
 The app calls GraphHopper over HTTPS with a shared key. Valhalla isn't needed in production: the app uses GraphHopper unless `ROUTING_ENGINE=valhalla`, so don't deploy it.
 
 ```
@@ -54,28 +56,30 @@ Names in Hostinger's panel (hPanel) may differ slightly from these.
 2. **Add an SSH key** if you don't have one: `ssh-keygen -t ed25519` on your computer, then `cat ~/.ssh/id_ed25519.pub` to copy it.
 3. In the VPS setup:
    - **Location:** **United States – Boston**.
-   - **Operating system:** the **Docker** application template (Ubuntu 24.04 with Docker). If it isn't offered, plain **Ubuntu 24.04**; step 2 installs Docker.
-   - **Root password** and your **SSH key**.
+   - **Operating system:** the plain **Docker** application template (Ubuntu with Docker; StridePlot's server uses Ubuntu 26.04). Not **Docker and Traefik**: Traefik takes ports 80 and 443, which Caddy needs. If no Docker template is offered, plain **Ubuntu**; step 2 installs Docker.
+   - **Root password** (click Generate and save it in a password manager) and your **SSH key**.
+   - **Additional features:** leave the **Monarx malware scanner** off. It looks for malicious PHP and website files, which this server doesn't have, and costs memory GraphHopper needs.
 4. **Firewall:** in hPanel → your VPS → **Security → Firewall**, create a rule set that allows incoming **TCP 22, 80 and 443** and drops the rest, and activate it. (Or use `ufw` in step 2.) GraphHopper itself is never exposed; Caddy is the only way in.
-5. Note the server's **IPv4 address** from the VPS overview.
+5. Note the server's **IPv4 address** from the VPS overview (StridePlot's: **`<server-ip>`**).
+6. **Log in once** to check the key and firewall: `ssh root@<server-ip>`. If it asks for your key's passphrase, run `ssh-add --apple-use-keychain ~/.ssh/id_rsa` on your Mac once (and `UseKeychain yes` / `AddKeysToAgent yes` under `Host *` in `~/.ssh/config`), so `ssh` and `rsync` stop asking.
 
 ### Point gh.strideplot.com at the server (Namecheap)
 
 Caddy needs this name to get an HTTPS certificate, so do it before step 2.
 
 1. Namecheap → **Domain List** → `strideplot.com` → **Manage**. On the **Domain** tab, **Nameservers** must be **Namecheap BasicDNS** (the records below only work with it).
-2. **Advanced DNS** → **Host Records** → **Add New Record**: type **A Record**, host **`gh`**, value **the server's IPv4**, TTL **Automatic**. Save.
-3. Check from your computer after a few minutes: `dig +short gh.strideplot.com` prints the server's IP.
+2. **Advanced DNS** → **Host Records** → **Add New Record**: type **A Record**, host **`gh`**, value **`<server-ip>`**, TTL **Automatic**. Save.
+3. Check from your computer after a few minutes: `dig +short gh.strideplot.com` prints `<server-ip>`.
 
 ## 2. Start GraphHopper on the server
 
 From the repo on **your computer**, copy up the GraphHopper config and the deploy files (this works whether the repo is public or private):
 
 ```bash
-rsync -aR graphhopper/config.yml graphhopper/custom_models deploy/graphhopper root@<server IP>:strideplot/
+rsync -aR graphhopper/config.yml graphhopper/custom_models deploy/graphhopper root@<server-ip>:strideplot/
 ```
 
-Then on the **server** (`ssh root@<server IP>`):
+Then on the **server** (`ssh root@<server-ip>`):
 
 ```bash
 cd strideplot/deploy/graphhopper
@@ -101,7 +105,7 @@ curl https://gh.strideplot.com/health                 # 401: the key is required
 curl "https://gh.strideplot.com/health?key=<the key>"  # OK
 ```
 
-**Faster first start (optional):** you already have the graph built locally in `graphhopper/data/graph-cache` (~220 MB). Copy it up instead of importing on the server: `rsync -a graphhopper/data/graph-cache/ root@<server IP>:strideplot/deploy/graphhopper/gh-data/graph-cache/` before `docker compose up -d`. The graph files are plain Java data, so a graph built on your Mac should load on an x86 or Arm server; if GraphHopper refuses it, delete `gh-data/graph-cache` and let it import.
+**Faster first start (optional):** you already have the graph built locally in `graphhopper/data/graph-cache` (~220 MB). Copy it up instead of importing on the server: `rsync -a graphhopper/data/graph-cache/ root@<server-ip>:strideplot/deploy/graphhopper/gh-data/graph-cache/` before `docker compose up -d`. The graph files are plain Java data, so a graph built on your Mac should load on an x86 or Arm server; if GraphHopper refuses it, delete `gh-data/graph-cache` and let it import.
 
 **After the import**, on a 4 GB server, set `GH_HEAP=2g` in `.env` and run `docker compose up -d` again. On the 8 GB KVM 2, keep `3g`.
 
@@ -154,10 +158,10 @@ The slow API routes allow 60 s (`maxDuration`); planning a route takes 2–6 s w
 ## 5. Put the app on strideplot.com (Namecheap)
 
 1. Vercel → the project → **Settings → Domains** → add **`strideplot.com`**. Let it add **`www.strideplot.com`** too, redirecting to `strideplot.com`.
-2. Vercel then shows the DNS records it needs. Usually an **A record** for `@` with the value **`76.76.21.21`** and a **CNAME** for `www` with **`cname.vercel-dns.com`**, but use the values Vercel shows for your project.
+2. Vercel then shows the DNS records it needs. Usually an **A record** for `@` (StridePlot's: **`216.198.79.1`**, Vercel's newer address; older projects show `76.76.21.21`, which also works) and a **CNAME** for `www` (`cname.vercel-dns.com`, or a project-specific `….vercel-dns-0xx.com` name), but use the values Vercel shows for your project.
 3. Namecheap → `strideplot.com` → **Advanced DNS** → **Host Records**:
    - **Delete** Namecheap's parking records: the `CNAME www → parkingpage.namecheap.com` and the `URL Redirect @` record.
-   - **Add** an **A Record**, host **`@`**, value from Vercel (`76.76.21.21`), TTL Automatic.
+   - **Add** an **A Record**, host **`@`**, value from Vercel (`216.198.79.1` for StridePlot), TTL Automatic.
    - **Add** a **CNAME Record**, host **`www`**, value from Vercel (`cname.vercel-dns.com`), TTL Automatic.
    - Keep the **`gh`** A record from step 1.
 4. Back in Vercel, the domains turn **Valid Configuration** within a few minutes to an hour, and Vercel issues the HTTPS certificate itself.
