@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import { deviceFromBrowser, feedbackFormUrl } from '@/lib/feedback'
+import { areaName } from '@/lib/api'
 
 const BASE = 'https://docs.google.com/forms/d/e/abc/viewform'
 const FIELDS = { device: 'entry.1', request: 'entry.2', area: 'entry.3' }
@@ -37,5 +38,14 @@ describe('deviceFromBrowser', () => {
     expect(deviceFromBrowser('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', 5)).toBe('Tablet')
     expect(deviceFromBrowser('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) Safari/605.1.15', 0)).toBe('Computer')
     expect(deviceFromBrowser('Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/130')).toBe('Computer')
+  })
+})
+
+describe('areaName', () => {
+  it('names the town and state from a Mapbox place', () => {
+    expect(areaName({ text: 'Fishers', context: [{ id: 'postcode.1', text: '46038' }, { id: 'region.2', text: 'Indiana' }] })).toBe('Fishers, Indiana')
+    expect(areaName({ text: 'Fishers' })).toBe('Fishers')
+    expect(areaName({ text: ' ' })).toBeNull()
+    expect(areaName(undefined)).toBeNull()
   })
 })

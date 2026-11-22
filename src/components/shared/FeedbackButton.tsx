@@ -2,27 +2,53 @@
 
 import { Dialog } from '@base-ui/react/dialog'
 import { MessageSquareHeart, X } from 'lucide-react'
-import { useState } from 'react'
+import { useEffect, useState } from 'react'
+import { reverseGeocodeArea } from '@/lib/api'
 import { deviceFromBrowser, FEEDBACK_FORM_URL, feedbackFormUrl } from '@/lib/feedback'
 import { useAppStore } from '@/lib/store'
 import { cn } from '@/lib/utils'
 
+/** How long the pop-up waits for the town name before opening the form without it. */
+const AREA_LOOKUP_MS = 1500
+
 /**
- * The form, filled in with the device, the runner's latest request and where the route starts.
- * Read once when the pop-up opens, so the frame doesn't reload while they type.
+ * The form, filled in with the device, the runner's latest request and the town the run is in
+ * (the route's start, else the dropped pin, else the middle of the map). Built once when the
+ * pop-up opens, so the frame doesn't reload while they type.
  */
 function FeedbackForm() {
-  const [src] = useState(() => {
-    const { messages, lastRequest } = useAppStore.getState()
+  const [src, setSrc] = useState<string | null>(null)
+
+  useEffect(() => {
+    const { messages, lastRequest, pinnedStart, mapCenter } = useAppStore.getState()
     const request = messages.findLast((m) => m.role === 'user')?.content
-    // A start from a dropped pin has a description, not a place name.
-    const area = lastRequest?.start_name?.startsWith('the ') ? null : lastRequest?.start_name
-    return feedbackFormUrl({
-      device: deviceFromBrowser(navigator.userAgent, navigator.maxTouchPoints),
-      request,
-      area,
+    // A start from a dropped pin has a description ("the pin you dropped"), not a place name.
+    const startName = lastRequest?.start_name?.startsWith('the ') ? null : lastRequest?.start_name
+    const point = lastRequest?.start ?? pinnedStart ?? mapCenter
+    const device = deviceFromBrowser(navigator.userAgent, navigator.maxTouchPoints)
+
+    const lookup = new AbortController()
+    const timer = setTimeout(() => lookup.abort(), AREA_LOOKUP_MS)
+    let open = true
+    const area = point ? reverseGeocodeArea(point.lat, point.lng, lookup.signal) : Promise.resolve(null)
+    area.then((town) => {
+      clearTimeout(timer)
+      if (open) setSrc(feedbackFormUrl({ device, request, area: town ?? startName }))
     })
-  })
+    return () => {
+      open = false
+      clearTimeout(timer)
+      lookup.abort()
+    }
+  }, [])
+
+  if (!src) {
+    return (
+      <div className="flex flex-1 items-center justify-center text-sm text-stone-500 dark:text-stone-400">
+        Loading the form…
+      </div>
+    )
+  }
   return (
     <iframe src={src} title="Feedback form" className="min-h-0 w-full flex-1 bg-white">
       Loading…

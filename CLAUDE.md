@@ -122,7 +122,7 @@ StridePlot (repo, package and localStorage keys: `runner-route`) is an AI-powere
 | `src/lib/scoring/detours.ts` | Finds side trips that leave a road and rejoin it shortly after |
 | `src/lib/routing/cut-route.ts` | Cuts a spur out of a route, or splits one in two, shifting mile markers and elevation |
 | `src/lib/api-guard.ts` | Rate limits per caller and per day, and request-size caps, for every API route |
-| `src/components/shared/FeedbackButton.tsx` | The green Feedback button over the map (every layout) and its pop-up with the Google Form, pre-filled with the device, latest request and start (`feedbackFormUrl` in `src/lib/feedback.ts`) |
+| `src/components/shared/FeedbackButton.tsx` | The green Feedback button over the map (every layout) and its pop-up with the Google Form, pre-filled with the device, latest request and the town the run is in (`feedbackFormUrl` in `src/lib/feedback.ts`, town from `reverseGeocodeArea` in `src/lib/api.ts`) |
 | `src/lib/rate-limits.ts` | The per-person limits, shared by `api-guard.ts` and the "Usage limits" section in Settings |
 | `src/lib/shared-route-store.ts` | Share links in Redis (30 days) or memory: the route and the request behind it, so the link can be refined; checks on what may be stored. `openSharedRoute` in the store opens one in a new conversation |
 | `src/app/api/add-stop/route.ts` | Side trip to a water fountain or restroom picked on the map |

@@ -32,6 +32,39 @@ export async function reverseGeocode(lat: number, lng: number): Promise<string> 
   }
 }
 
+/**
+ * The town or city around a point, as "Fishers, Indiana", for the feedback form's "where"
+ * question. Null when it can't be found, so the form is left for the runner to fill in.
+ */
+export async function reverseGeocodeArea(lat: number, lng: number, signal?: AbortSignal): Promise<string | null> {
+  const token = process.env.NEXT_PUBLIC_MAPBOX_TOKEN
+  if (!token) return null
+  try {
+    const res = await fetch(
+      `https://api.mapbox.com/geocoding/v5/mapbox.places/${lng},${lat}.json?types=place,locality&limit=1&access_token=${token}`,
+      { signal }
+    )
+    if (!res.ok) return null
+    const data = (await res.json()) as { features?: MapboxPlace[] }
+    return areaName(data.features?.[0])
+  } catch {
+    return null
+  }
+}
+
+export interface MapboxPlace {
+  text?: string
+  context?: Array<{ id?: string; text?: string }>
+}
+
+/** "Fishers" in "Indiana" → "Fishers, Indiana"; the town alone when the state is missing. */
+export function areaName(place: MapboxPlace | undefined): string | null {
+  const town = place?.text?.trim()
+  if (!town) return null
+  const region = place?.context?.find((c) => c.id?.startsWith('region.'))?.text?.trim()
+  return region ? `${town}, ${region}` : town
+}
+
 export interface ParseGeocodeResult {
   parsed: ParsedRouteRequest
   interpretation: string
