@@ -80,7 +80,6 @@ Woods count as full shade and any park as half (`extract-osm-data.mts:57-58`); s
 `generate-route/route.ts:16-28` checks only that `start` and `parsed` exist. `parsed` is `Record<string, unknown>`; `avoid_lines` and `familiar_cells` are unbounded. Distance is now checked (`distanceProblem` in `distance-plan.ts`); one schema shared by the parser tool definition and the route handler would cover the rest.
 
 ### A-03 Deployment assumptions — flaw [code]
-- `data/` (about 20 MB) ships with the API routes (`outputFileTracingIncludes` in `next.config.ts`, since 2026-11-21) but is gitignored, so a deploy built from git has none of it unless it is committed or fetched at build time (`docs/deploy.md`). Without it, named roads fall back to Overpass and shade, lighting, coverage and stops are skipped.
 - Caches (geocoding, Overpass, the data files) are per instance: on serverless each cold instance reads `data/` again. Rate limits and share links use Redis when configured.
 - GraphHopper needs a host with a 3 GB heap.
 - `README.md` is still the create-next-app template.

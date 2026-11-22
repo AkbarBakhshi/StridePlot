@@ -43,8 +43,7 @@ next-env.d.ts
 assets/
 valhalla/
 graphhopper/data/
-# generated from the OSM extract (npm run extract-osm-data)
-/data/
+# data/ (built by npm run extract-osm-data) is committed: Vercel builds from git and the API routes need it (A-03).
 
 # GraphHopper deploy (deploy/graphhopper): graph, extract and secrets stay on the server.
 deploy/graphhopper/gh-data/

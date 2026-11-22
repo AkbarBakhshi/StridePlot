@@ -28,11 +28,7 @@ Built in, and working once Redis is connected (step 4 in the Vercel section):
 
 Still set a monthly **spend limit** in the Anthropic console: it's the backstop if a cap is set too high.
 
-The review backlog (`docs/review/README.md`) still lists this as a blocker for a public site:
-
-| | What happens if you skip it | Minimum |
-|---|---|---|
-| **A-03** `data/` is gitignored | A deploy built from git has no local OSM data: named roads fall back to the public Overpass server (often down), and shade, lighting, coverage checks and water/restroom stops are skipped | Step 3 below |
+The OSM data the API routes read (`data/`) is committed, so a build from git has it (step 3).
 
 ## 1. Rent a server for GraphHopper
 
@@ -111,12 +107,11 @@ curl "https://gh.strideplot.com/health?key=<the key>"  # OK
 
 **When you change** `graphhopper/config.yml`'s encoded values or the region: copy the files up again (the `rsync` above), replace `region.osm.pbf`, delete `gh-data/graph-cache`, and `docker compose up -d` (it imports again). A change to `custom_models/run.json` alone only needs `docker compose restart graphhopper`.
 
-## 3. Ship the OSM data with the app (A-03)
+## 3. The OSM data ships with the app
 
-The API routes read `data/` (about 20 MB, built by `npm run extract-osm-data`), and `next.config.ts` bundles it into the server functions, but only if it exists when Vercel builds. It's gitignored, so pick one:
+The API routes read `data/` (about 19 MB, built by `npm run extract-osm-data`): water and restrooms, shade, lighting, named roads and map coverage. It's committed to the repo, and `next.config.ts` bundles it into the server functions, so Vercel gets it with every build. Nothing to do here.
 
-- **Commit it (simplest).** Remove the `/data/` line from `.gitignore`, then `git add data && git commit -m "Ship the Indiana OSM data"`. Each rebuild of the data adds ~20 MB to the repo's history; that's fine for occasional region changes.
-- **Fetch it at build time.** Host the files somewhere (an S3 bucket, or Caddy on the GraphHopper server) and add a `prebuild` script that downloads them into `data/`. Keeps the repo small; needs a little code.
+**After rebuilding it** (a new region with `npm run setup-region`, or fresher OSM data), commit the new files and redeploy. Each rebuild adds about 19 MB to the repo's history, which is fine for occasional changes. Use the same extract on the GraphHopper server (step 2) so routes and data match.
 
 ## 4. Deploy the app on Vercel
 

@@ -142,6 +142,4 @@ These start from `current` location, so their seeds differ from the 2026-11-15 t
 
 ## Before any public deploy
 
-| ID | Blocker |
-|----|---------|
-| A-03 | `data/` is gitignored, so a build from git ships without it (`docs/deploy.md` step 3). The worker file and `data/` are traced into the server bundle, and rate limits and share links use Redis |
+Nothing left: `data/` is committed (A-03), the worker file and `data/` are traced into the server bundle, and rate limits and share links use Redis.

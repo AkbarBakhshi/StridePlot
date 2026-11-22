@@ -85,9 +85,9 @@ StridePlot (repo, package and localStorage keys: `runner-route`) is an AI-powere
 - Both containers import the region in `OSM_FILE` / `OSM_REGION_URL` (Indiana by default); routes outside it fail.
 - `scripts/compare-engines.mts` uses Valhalla `trace_attributes` as a neutral judge of both engines' routes.
 
-### Local OSM data (`data/`, gitignored)
+### Local OSM data (`data/`, committed)
 
-`scripts/extract-osm-data.mts` reads the OSM extract in three streaming passes and writes `amenities.json` (public water and restrooms), `shade-grid.json` (tree cover at ~110 m cells), `lit-grid.json` (ways tagged lit / unlit at ~45 m cells), `coverage.json` (OSM nodes per ~5 km cell; under 100 counts as outside the map) and `named-lines.json` + `.bin` (named roads/trails/rivers, simplified, Int32 coordinates). The grids share one format, read by `src/lib/cell-grid.ts`. Re-run it after changing region; the app falls back to Overpass, or skips the feature, when files are missing.
+`scripts/extract-osm-data.mts` reads the OSM extract in three streaming passes and writes `amenities.json` (public water and restrooms), `shade-grid.json` (tree cover at ~110 m cells), `lit-grid.json` (ways tagged lit / unlit at ~45 m cells), `coverage.json` (OSM nodes per ~5 km cell; under 100 counts as outside the map) and `named-lines.json` + `.bin` (named roads/trails/rivers, simplified, Int32 coordinates). The grids share one format, read by `src/lib/cell-grid.ts`. Re-run it after changing region and commit the result: Vercel builds from git, and the files are bundled into the API routes. The app falls back to Overpass, or skips the feature, when files are missing.
 
 ### Key files
 
