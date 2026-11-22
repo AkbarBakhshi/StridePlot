@@ -256,7 +256,7 @@ export function AppShell({ coverage }: { coverage?: string }) {
       />
       <MapControls onRecenter={handleRecenter} hasRoute={!!currentRoute} />
       {/* Top right in every layout, left of the map's own controls (recenter appears with a route). */}
-      <FeedbackButton className={cn('absolute top-3 z-20', currentRoute ? 'right-[5.75rem]' : 'right-12')} />
+      <FeedbackButton className={cn('absolute top-3 z-20', currentRoute ? 'right-23' : 'right-12')} />
     </>
   )
 
