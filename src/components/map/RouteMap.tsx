@@ -488,8 +488,10 @@ export function RouteMap({
       )
 
       installRoutePopupTheme()
+      // Hover labels, for a mouse. Hidden on touch screens (globals.css), where a tap would leave
+      // one up with nothing to close it; taps open the click popups instead.
       popupRef.current = new maplibre.Popup({
-        className: 'route-popup',
+        className: 'route-popup route-hover-popup',
         closeButton: false,
         closeOnClick: false,
       })

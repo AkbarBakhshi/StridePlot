@@ -190,6 +190,12 @@ html.dark .maplibregl-popup-anchor-right .maplibregl-popup-tip {
     animation: none;
   }
 }
+/* RouteMap's hover labels: a tap on a phone counts as hovering and would leave one up for good. */
+@media (hover: none) {
+  .maplibregl-popup.route-hover-popup {
+    display: none;
+  }
+}
 .strideplot-user-dot {
   width: 18px;
   height: 18px;
