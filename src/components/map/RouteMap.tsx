@@ -452,6 +452,12 @@ export function RouteMap({
       // Shared with the chat, so "from my current location" starts here without asking again.
       const foundRunner = (lng: number, lat: number) =>
         useAppStore.getState().setUserLocation({ lat, lng, name: null, at: Date.now() })
+      // Puts the runner in the middle of the map they can see: above the phone's sheet, beside
+      // the desktop's panel. A sheet over most of the map leaves no room, so it is ignored then.
+      const visibleCentre = (): [number, number] => {
+        const bottom = bottomInsetRef.current
+        return [leftInsetRef.current / 2, bottom < map.getContainer().clientHeight * 0.75 ? -bottom / 2 : 0]
+      }
       // "Show my location": asks the browser (which prompts the first time), then flies there.
       map.addControl(
         createLocateControl((button) => {
@@ -469,6 +475,7 @@ export function RouteMap({
               if (mapRef.current !== map) return
               map.flyTo({
                 center: [coords.longitude, coords.latitude],
+                offset: visibleCentre(),
                 zoom: Math.max(map.getZoom(), LOCATE_ZOOM),
                 duration: 1200,
               })
@@ -533,7 +540,12 @@ export function RouteMap({
             foundRunner(coords.longitude, coords.latitude)
             if (mapRef.current !== map) return
             if (saved || moved || framedRef.current) return
-            map.easeTo({ center: [coords.longitude, coords.latitude], zoom: LOCATED_ZOOM, duration: 800 })
+            map.easeTo({
+              center: [coords.longitude, coords.latitude],
+              offset: visibleCentre(),
+              zoom: LOCATED_ZOOM,
+              duration: 800,
+            })
           },
           () => {
             // Declined or unavailable: nothing to say until the runner taps the location button.
