@@ -44,46 +44,40 @@ const IOS_BROWSERS: Array<[RegExp, string]> = [
 ]
 
 /**
- * Where to allow location on this device, as a sentence without its full stop. iOS blocks it in
- * two places, Settings for the whole browser and Safari for the site; neither has the icon at the
- * left of the address bar that computers and Android use.
+ * Where to turn location back on, for this device, in a sentence or two. Shown only when the
+ * runner asks ("How to turn it on"): a web page can't open the phone's settings, and once
+ * location is blocked the browser won't show its prompt again.
  */
 export function howToAllowLocation(device: Device = currentDevice()): string {
   const { userAgent, maxTouchPoints } = device
   // iPads ask for desktop pages and say "Macintosh"; only they have a touch screen.
   const ios = /iPhone|iPad|iPod/.test(userAgent) || (/Macintosh/.test(userAgent) && maxTouchPoints > 1)
   if (ios) {
-    const phone = /iPhone|iPod/.test(userAgent) ? 'iPhone' : 'iPad'
     const other = IOS_BROWSERS.find(([pattern]) => pattern.test(userAgent))?.[1]
-    if (other) {
-      return `On your ${phone}, open Settings › Privacy & Security › Location Services, check it is on, and set ${other} to "While Using the App"`
-    }
-    return `On your ${phone}, open Settings › Privacy & Security › Location Services, check it is on, and set Safari Websites to "While Using the App". In Safari, also tap the page menu (aA) in the address bar › Website Settings › Location › Ask`
+    if (other) return `In Settings › Privacy & Security › Location Services › ${other}, choose "While Using the App".`
+    return 'In Safari, tap aA in the address bar › Website Settings › Location › Allow. If it already says Allow: Settings › Privacy & Security › Location Services › Safari Websites › "While Using the App".'
   }
-  if (/Android/.test(userAgent)) {
-    return "Tap the icon at the left of the address bar › Permissions › Location, and check location is on in your phone's settings"
+  if (/Android/.test(userAgent)) return 'Tap the icon left of the address bar › Permissions › Location › Allow.'
+  return 'Click the icon left of the address bar and allow Location.'
+}
+
+/** A short message, with the steps to fix it kept for a "How to turn it on" link. */
+export interface LocateNotice {
+  text: string
+  help?: string
+}
+
+/** What the map says when the browser gives no location. */
+export function locateErrorMessage(code: number | 'unsupported', device: Device = currentDevice()): LocateNotice {
+  if (code === 'unsupported') return { text: "This browser can't share your location." }
+  if (code === 1) {
+    if (!device.secure) return { text: 'Location only works on the https address.' }
+    return { text: 'Location is off for this site.', help: howToAllowLocation(device) }
   }
-  return "Allow it in your browser's site settings (the icon at the left of the address bar)"
+  return { text: "Couldn't find you just now. Try again in a moment." }
 }
 
-const NOT_SECURE = 'Location only works when the site is opened over https.'
-
-/** The map button's message: the browser won't ask again once location is blocked. */
-export function locationBlockedMessage(device: Device = currentDevice()): string {
-  if (!device.secure) return NOT_SECURE
-  return `Location is blocked for this site. ${howToAllowLocation(device)}. Then tap the location button again.`
-}
-
-/** The chat's message, which can also start from a place the runner names. */
-export function locationBlockedChatMessage(device: Device = currentDevice()): string {
-  const where = 'or say where to start (e.g., "starting from 123 Main St, Zionsville")'
-  if (!device.secure) return `${NOT_SECURE} Open it that way and ask again, ${where}.`
-  return `Location is blocked for this site, so I can't start from where you are. ${howToAllowLocation(device)}. Then ask again, ${where}.`
-}
-
-/** What to tell the runner when the browser gives no location. */
-export function locateErrorMessage(code: number | 'unsupported', device: Device = currentDevice()): string {
-  if (code === 'unsupported') return "This browser can't share your location."
-  if (code === 1) return locationBlockedMessage(device)
-  return "Couldn't find your location just now. Check that location services are on, then try again."
+/** The chat's message: it can start from a place the runner names instead. */
+export function locationBlockedChatMessage(): string {
+  return "I can't see your location, so tell me where to start (e.g., \"from Carmel High School\")."
 }

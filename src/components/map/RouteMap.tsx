@@ -19,7 +19,7 @@ import { surfaceLinesFromFeatures } from '@/lib/surface-line'
 import { useProfileStore } from '@/lib/profile-store'
 import { formatDistance, formatMarker, KM_PER_MILE, type DistanceUnit } from '@/lib/units'
 import { loadMapView, saveMapView } from '@/lib/map-view'
-import { locateErrorMessage } from '@/lib/location'
+import { locateErrorMessage, type LocateNotice } from '@/lib/location'
 import { useAppStore } from '@/lib/store'
 import { createLocateControl, userDotElement } from './locate-control'
 
@@ -263,7 +263,9 @@ export function RouteMap({
   const layerListenersRef = useRef<LayerListener[]>([])
   const [isLoaded, setIsLoaded] = useState(false)
   /** Why the location button couldn't find the runner, shown over the map for a while. */
-  const [locateNotice, setLocateNotice] = useState<string | null>(null)
+  const [locateNotice, setLocateNotice] = useState<LocateNotice | null>(null)
+  /** The notice's "How to turn it on" steps are showing; it stays up while they are. */
+  const [locateHelpOpen, setLocateHelpOpen] = useState(false)
   /** The blue dot, drawn wherever the map or the chat last found the runner. */
   const userDotRef = useRef<Marker | null>(null)
   const userLocation = useAppStore((s) => s.userLocation)
@@ -458,6 +460,7 @@ export function RouteMap({
           // allowed it (until a reload, or while iOS's own setting is off). Only a failed request
           // says it is blocked, and `locateErrorMessage` then says how to allow it.
           setLocateNotice(null)
+          setLocateHelpOpen(false)
           button.classList.add('is-locating')
           navigator.geolocation.getCurrentPosition(
             ({ coords }) => {
@@ -510,9 +513,11 @@ export function RouteMap({
       map.on('load', () => {
         reveal()
         onMapReady?.(map)
-        // First visit: open on the runner's own area, if the browser lets us. Not once they've
-        // moved the map or a route has been framed: the answer can take a few seconds.
-        if (saved || typeof navigator === 'undefined' || !navigator.geolocation) return
+        // Every load asks for the runner's location: the browser shows its prompt until they
+        // answer, and once allowed the dot shows and "from my current location" needs no wait.
+        // Only a first visit moves the map there, and not once they've moved it or a route has
+        // been framed: the answer can take a few seconds.
+        if (typeof navigator === 'undefined' || !navigator.geolocation) return
         // Moves the runner makes by hand; resizing and framing a route move the map too.
         let moved = false
         const onMoveStart = (event: { originalEvent?: unknown }) => {
@@ -525,11 +530,11 @@ export function RouteMap({
           ({ coords }) => {
             foundRunner(coords.longitude, coords.latitude)
             if (mapRef.current !== map) return
-            if (moved || framedRef.current) return
+            if (saved || moved || framedRef.current) return
             map.easeTo({ center: [coords.longitude, coords.latitude], zoom: LOCATED_ZOOM, duration: 800 })
           },
           () => {
-            // Declined or unavailable: stay on the default area.
+            // Declined or unavailable: nothing to say until the runner taps the location button.
           },
           { timeout: 15000, maximumAge: 10 * 60 * 1000 }
         )
@@ -1161,10 +1166,10 @@ export function RouteMap({
   }, [mapInstance, userLocation])
 
   useEffect(() => {
-    if (!locateNotice) return
+    if (!locateNotice || locateHelpOpen) return
     const timer = setTimeout(() => setLocateNotice(null), LOCATE_NOTICE_MS)
     return () => clearTimeout(timer)
-  }, [locateNotice])
+  }, [locateNotice, locateHelpOpen])
 
   return (
     <div className="relative h-full w-full">
@@ -1175,10 +1180,32 @@ export function RouteMap({
           // Centred on the part of the map not under a side panel.
           style={{ left: `calc(50% + ${leftInset / 2}px)` }}
         >
-          <span className="min-w-0 flex-1">{locateNotice}</span>
+          <div className="min-w-0 flex-1">
+            <p>
+              {locateNotice.text}
+              {locateNotice.help && !locateHelpOpen && (
+                <>
+                  {' '}
+                  <button
+                    type="button"
+                    onClick={() => setLocateHelpOpen(true)}
+                    className="font-medium text-green-700 underline underline-offset-2 dark:text-green-400"
+                  >
+                    How to turn it on
+                  </button>
+                </>
+              )}
+            </p>
+            {locateNotice.help && locateHelpOpen && (
+              <p className="mt-1 text-stone-600 dark:text-stone-300">{locateNotice.help}</p>
+            )}
+          </div>
           <button
             type="button"
-            onClick={() => setLocateNotice(null)}
+            onClick={() => {
+              setLocateNotice(null)
+              setLocateHelpOpen(false)
+            }}
             aria-label="Dismiss"
             className="-mr-1 rounded p-0.5 text-stone-500 hover:bg-stone-100 hover:text-stone-900 dark:text-stone-400 dark:hover:bg-stone-800 dark:hover:text-stone-50"
           >

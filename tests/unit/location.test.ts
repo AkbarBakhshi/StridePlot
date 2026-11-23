@@ -4,7 +4,6 @@ import {
   isFreshLocation,
   locateErrorMessage,
   locationBlockedChatMessage,
-  locationBlockedMessage,
   LOCATION_FRESH_MS,
   type Device,
 } from '@/lib/location'
@@ -39,17 +38,17 @@ const MAC = device('Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/
 describe('howToAllowLocation', () => {
   it('sends iPhone Safari to Location Services and Website Settings', () => {
     const help = howToAllowLocation(IPHONE_SAFARI)
-    expect(help).toContain('On your iPhone')
+    expect(help).toContain('aA')
     expect(help).toContain('Safari Websites')
     expect(help).toContain('Website Settings')
   })
 
   it('names the browser for other iPhone browsers', () => {
-    expect(howToAllowLocation(IPHONE_CHROME)).toContain('set Chrome to')
+    expect(howToAllowLocation(IPHONE_CHROME)).toContain('Location Services › Chrome')
   })
 
   it('knows an iPad asking for the desktop page', () => {
-    expect(howToAllowLocation(IPAD)).toContain('On your iPad')
+    expect(howToAllowLocation(IPAD)).toContain('Safari Websites')
   })
 
   it('points Android and computers at the address bar', () => {
@@ -59,22 +58,22 @@ describe('howToAllowLocation', () => {
 })
 
 describe('location messages', () => {
-  it('say the same thing about allowing location in the map and the chat', () => {
-    const help = howToAllowLocation(IPHONE_SAFARI)
-    expect(locationBlockedMessage(IPHONE_SAFARI)).toContain(help)
-    expect(locationBlockedChatMessage(IPHONE_SAFARI)).toContain(help)
-    expect(locationBlockedChatMessage(IPHONE_SAFARI)).toContain('say where to start')
+  it('keep the blocked message to one line, with the steps behind a link', () => {
+    const notice = locateErrorMessage(1, IPHONE_SAFARI)
+    expect(notice.text).toBe('Location is off for this site.')
+    expect(notice.help).toBe(howToAllowLocation(IPHONE_SAFARI))
   })
 
   it('say https is needed on an insecure address instead', () => {
-    const lan = device(IPHONE_SAFARI.userAgent, 5, false)
-    expect(locationBlockedMessage(lan)).toMatch(/https/)
-    expect(locationBlockedChatMessage(lan)).toMatch(/https/)
+    expect(locateErrorMessage(1, device(IPHONE_SAFARI.userAgent, 5, false))).toEqual({ text: 'Location only works on the https address.' })
   })
 
-  it('pick the message for the browser error', () => {
-    expect(locateErrorMessage(1, MAC)).toBe(locationBlockedMessage(MAC))
-    expect(locateErrorMessage(3, MAC)).toMatch(/location services/)
-    expect(locateErrorMessage('unsupported', MAC)).toMatch(/can't share/)
+  it('have no steps for errors the runner can only retry', () => {
+    expect(locateErrorMessage(3, MAC).help).toBeUndefined()
+    expect(locateErrorMessage('unsupported', MAC).text).toMatch(/can't share/)
+  })
+
+  it('send the chat to a place instead', () => {
+    expect(locationBlockedChatMessage()).toMatch(/tell me where to start/)
   })
 })
