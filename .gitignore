@@ -48,3 +48,4 @@ graphhopper/data/
 # GraphHopper deploy (deploy/graphhopper): graph, extract and secrets stay on the server.
 deploy/graphhopper/gh-data/
 deploy/graphhopper/*.osm.pbf
+recording/
