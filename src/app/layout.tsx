@@ -7,9 +7,28 @@ import './globals.css'
 
 const inter = Inter({ subsets: ['latin'], variable: '--font-inter' })
 
+const title = 'StridePlot | Plan runs in plain words'
+const description = 'Describe your run in plain English. Get a GPS-ready route.'
+
+// The social card image is `opengraph-image.jpg` beside this file (a real route in the app, with
+// its alt text in `opengraph-image.alt.txt`); Next adds its og:image and twitter:image tags, made
+// absolute with `metadataBase`.
 export const metadata: Metadata = {
-  title: 'StridePlot | Plan runs in plain words',
-  description: 'Describe your run in plain English. Get a GPS-ready route.',
+  metadataBase: new URL('https://www.strideplot.com'),
+  title,
+  description,
+  openGraph: {
+    type: 'website',
+    siteName: 'StridePlot',
+    url: '/',
+    title,
+    description,
+  },
+  twitter: {
+    card: 'summary_large_image',
+    title,
+    description,
+  },
 }
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
