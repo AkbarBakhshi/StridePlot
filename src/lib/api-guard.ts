@@ -53,13 +53,9 @@ export const LIMITS = {
   },
   /** A handful of GraphHopper calls; the body carries the whole route. */
   addStop: { name: 'add-stop', perCaller: PER_CALLER.addStop, maxBodyBytes: 2_000_000 },
-  /** Mapbox lookups. */
-  geocode: { name: 'geocode', perCaller: PER_CALLER.geocode, maxBodyBytes: 100_000 },
   /** A stored route is ~50 KB for 6 mi; 1 MB is a very long run, and Upstash's request limit. */
   shareCreate: { name: 'share-create', perCaller: PER_CALLER.shareCreate, maxBodyBytes: 1_000_000 },
   shareRead: { name: 'share-read', perCaller: PER_CALLER.shareRead, maxBodyBytes: 0 },
-  /** The Valhalla route endpoint, kept for comparison. */
-  valhallaRoute: { name: 'valhalla-route', perCaller: PER_CALLER.valhallaRoute, maxBodyBytes: 100_000 },
 } satisfies Record<string, RouteLimits>
 
 export function rateLimitsEnabled(env: NodeJS.ProcessEnv = process.env): boolean {

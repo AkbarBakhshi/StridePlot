@@ -22,7 +22,6 @@ The default `OSM_FILE` is `valhalla/custom_files/indiana-latest.osm.pbf`, and `d
 - `src/lib/orchestrator/generate-loop.ts`, `generate-out-and-back.ts`, `waypoint-generator.ts`, `distance-adjuster.ts`
 - `src/lib/routing/valhalla-client.ts`, `costing-profiles.ts`, `decode-polyline.ts`, `spur-cleanup.ts`, `types.ts`
 - `src/lib/scoring/elevation.ts`
-- `src/app/api/route/route.ts`
 - `scripts/compare-engines.mts` and the `compare-engines` npm script
 - The `valhalla` service in `docker-compose.yml`
 

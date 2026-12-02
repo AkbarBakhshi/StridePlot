@@ -49,9 +49,6 @@ The Mapbox fetch (`mapbox-geocoder.ts:108`) and the client's API calls (`api.ts`
 ### G-05 Weak matches for constraints are accepted silently — flaw [code]
 A low-confidence start is announced to the runner (`store.ts`, `approximateStart`). A low-confidence include, avoid or stay-near place is used without comment.
 
-### G-06 Stale script name — minor [code]
-`amenities.ts:31` and `:52` tell the developer to run `npm run extract-amenities`; the script is `extract-osm-data`.
-
 ## Runner features
 
 ### F-01 Water data is still year-round — gap [code]
@@ -82,24 +79,15 @@ Woods count as full shade and any park as half (`extract-osm-data.mts:57-58`); s
 ### A-03 Deployment assumptions — flaw [code]
 - Caches (geocoding, Overpass, the data files) are per instance: on serverless each cold instance reads `data/` again. Rate limits and share links use Redis when configured.
 - GraphHopper needs a host with a 3 GB heap.
-- `README.md` is still the create-next-app template.
 
 ### A-04 Dead code and leftovers — cleanup [code]
-- Unreferenced: `src/lib/mock-data.ts`, `src/hooks/useRouteGeneration.ts`, `src/hooks/useMapInteraction.ts`, `src/components/shared/LoadingSpinner.tsx`.
-- API routes with no caller in the app: `/api/route`, `/api/geocode-params`.
-- `types.ts:3-29` (`RouteResponse`, `RouteSegment`, `ElevationPoint` as used by the mock).
+- `types.ts:3-29` (`RouteResponse`, `RouteSegment`, `ElevationPoint`, once used by a mock route): check for other users before removing.
 - `mapbox.ts:67-70` layer constants: `RouteMap` hard-codes its own strings, although CLAUDE.md says it uses them.
 - Store fields never read: `routeHistory` (grows for the whole session), `setHome`.
 - `RouteCard` and `RouteActions` still take an `onRefine` prop nothing passes.
-- `.env.local` holds `GITHUB_PAT` and `NEXT_PUBLIC_USE_MOCK`, which nothing reads. The file is gitignored, but an unused token is better removed.
 
 ### A-05 Test gaps — flaw [live]
 What exists passes (130 unit tests and 13 route tests as of 2026-11-15). Not covered: the parser (no prompt → parameters regression set; P-01 to P-03 would be caught by one), store flows including cancel, geocoder selection, API routes, components. Route-quality tests need a live GraphHopper and are skipped without it.
 
 ### A-06 No record of requests — gap [code]
 Errors go to `console.error`. `debug.elapsed_ms` and `iterations` are returned but not logged or shown. There is no log of prompt → parameters → result, which is the data needed to tune the parser and the ranking.
-
-### A-07 Repository state — hygiene [live]
-- 69 changed or untracked files on `main` and three commits; most of the GraphHopper work is uncommitted.
-- The Valhalla image is pinned to `latest` (`docker-compose.yml:4`).
-- CLAUDE.md says the map opens on Fishers/Carmel; `DEFAULT_CENTER` (`mapbox.ts:59`) is Zionsville, and that is where it opens.

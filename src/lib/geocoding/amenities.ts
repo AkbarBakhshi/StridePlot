@@ -28,7 +28,7 @@ const overpassCache = new Map<string, { expiresAt: number; value: Amenity[] }>()
 
 /**
  * Public drinking water and restrooms within `radiusMeters` of a point.
- * Reads the index built by `npm run extract-amenities`; falls back to Overpass without it.
+ * Reads the index built by `npm run extract-osm-data`; falls back to Overpass without it.
  */
 export async function findAmenities(
   center: { lat: number; lng: number },
@@ -59,7 +59,7 @@ function loadLocalIndex(): Promise<Amenity[] | null> {
       return items.map(([type, lat, lng, name]) => ({ type, lat, lng, ...(name ? { name } : {}) }))
     })
     .catch(() => {
-      console.warn(`[amenities] ${AMENITIES_FILE} not found; using Overpass. Run \`npm run extract-amenities\`.`)
+      console.warn(`[amenities] ${AMENITIES_FILE} not found; using Overpass. Run \`npm run extract-osm-data\`.`)
       return null
     })
   return localIndex

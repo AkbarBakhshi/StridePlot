@@ -29,10 +29,8 @@ export const PER_CALLER = {
     { max: 60, windowSeconds: DAY },
   ],
   addStop: [{ max: 60, windowSeconds: HOUR }],
-  geocode: [{ max: 40, windowSeconds: HOUR }],
   shareCreate: [{ max: 10, windowSeconds: HOUR }],
   shareRead: [{ max: 120, windowSeconds: HOUR }],
-  valhallaRoute: [{ max: 20, windowSeconds: HOUR }],
 } satisfies Record<string, Limit[]>
 
 /** "30 an hour · 100 a day". */
