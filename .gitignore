@@ -49,3 +49,5 @@ graphhopper/data/
 deploy/graphhopper/gh-data/
 deploy/graphhopper/*.osm.pbf
 recording/
+# Committed template
+!.env.example
