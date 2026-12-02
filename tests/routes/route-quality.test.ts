@@ -18,6 +18,12 @@ import { routeFrom } from '../unit/helpers'
 
 const GRAPHHOPPER_URL = process.env.GRAPHHOPPER_URL ?? 'http://localhost:8989'
 const CARMEL_CITY_CENTER = { lat: 39.97007627, lng: -86.12779232 }
+/** Whitestown, west of Zionsville (off Main Street, west of the Mills Drive roundabout): a thin network, ~4.6 mi from a restroom. */
+const WEST_OF_ZIONSVILLE = { lat: 39.952, lng: -86.352 }
+/** The Monon Trail at 96th Street. */
+const MONON_96TH = { lat: 39.9269, lng: -86.1263 }
+/** The Main Street roundabout at Mills Drive, Whitestown. */
+const WHITESTOWN_ROUNDABOUT = { lat: 39.9511, lng: -86.3453 }
 const EMPTY_GEO = { include_places: [], avoid_places: [], avoid_roads: [], stay_near: [] }
 
 const graphhopperUp = await fetch(`${GRAPHHOPPER_URL}/health`, { signal: AbortSignal.timeout(2000) })
@@ -98,9 +104,9 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
   })
 
   it('keeps to the distance when a restroom is too far, and offers the route that reaches it second', async () => {
-    // West of Zionsville the nearest mapped restroom is ~4.3 mi away by path, so no 8 mi loop reaches it.
+    // In Whitestown the nearest mapped restroom is ~4.6 mi away by path, so no 8 mi loop reaches it.
     const [top, second] = await generate({
-      start: { lat: 39.952, lng: -86.352 },
+      start: WEST_OF_ZIONSVILLE,
       parsed: parsed(8, { needs: { restroom: true, restroom_within_miles: 3 } }),
     })
     expect(Math.abs(top.distance_miles - 8)).toBeLessThanOrEqual(getOptionDistanceToleranceMiles(8) + 0.01)
@@ -116,7 +122,7 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
 
   it('"two restroom stops" picks a route that passes two, and says so when an option has fewer', async () => {
     const options = await generate({
-      start: { lat: 39.952, lng: -86.352 },
+      start: CARMEL_CITY_CENTER,
       parsed: parsed(14, { needs: { restroom: true, restroom_stops: 2 } }),
     })
     expect(countStops(options[0].pois ?? [], 'restroom', options[0].distance_miles)).toBeGreaterThanOrEqual(2)
@@ -140,7 +146,7 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
   })
 
   it('a stop picked on the map is added as a side trip, priced, and meets the request', async () => {
-    const start = { lat: 39.952, lng: -86.352 }
+    const start = MONON_96TH
     const request = { start, parsed: parsed(14, { needs: { restroom: true, restroom_stops: 2 } }), geocoded_constraints: EMPTY_GEO }
     const options = await generate(request)
     const short = options.find((o) => o.missing_stops?.includes('restroom') && o.nearby_stops?.some((s) => s.type === 'restroom'))
@@ -163,7 +169,7 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
 
   it('does not leave a main road for a side street only to rejoin it a block later', async () => {
     const options = await generate({
-      start: { lat: 39.952, lng: -86.352 },
+      start: WHITESTOWN_ROUNDABOUT,
       parsed: parsed(8, { needs: { restroom: true, restroom_within_miles: 4 } }),
     })
     for (const option of options) {
@@ -232,7 +238,7 @@ describe.skipIf(!graphhopperUp)('route quality (GraphHopper)', () => {
   })
 
   it('a loop where the road network is thin offers more than one clean option (R-22)', async () => {
-    const options = await generate({ start: { lat: 39.952, lng: -86.352 }, parsed: parsed(5) })
+    const options = await generate({ start: WEST_OF_ZIONSVILLE, parsed: parsed(5) })
     expect(options.filter((o) => (o.score?.failures ?? []).length === 0).length).toBeGreaterThanOrEqual(2)
   })
 
