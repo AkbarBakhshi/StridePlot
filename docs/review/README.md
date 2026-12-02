@@ -138,7 +138,6 @@ These start from `current` location, so their seeds differ from the 2026-11-15 t
 | R-23 | Spurs at planned stop waypoints can remain |
 | R-18 | Elevation thresholds are absolute ("hilly" is unreachable in central Indiana) |
 | R-17 | Failures are routed by matching message text |
-| U-10 | The mobile sheet covers the map legend |
 
 ## Before any public deploy
 

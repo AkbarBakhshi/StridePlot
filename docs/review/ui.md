@@ -9,7 +9,6 @@ The reply now leads with chips of what was understood and describes the route th
 
 ### U-16 Route card details and actions — flaw [code]
 - The card is collapsed by default, hiding the highlights (forecast, water positions, stops) and the full list of notes.
-- In the mobile sheet the card sits above the chat, and the chat scrolls to its newest message, so after a result the card is scrolled out of view.
 - On desktop the card can take 55vh (`AppShell.tsx:165`), squeezing the chat.
 - `onRefine` is never passed from `AppShell`. (The button is now labelled "Tidy up" with a tooltip.)
 - Thumbs-up means "save", which is not obvious. Thumbs-down only pre-fills "Not this one — ".
@@ -17,7 +16,7 @@ The reply now leads with chips of what was understood and describes the route th
 ## Map
 
 ### U-09 Map as input: what is left — gap [code]
-A click on the bare map now offers "Start runs here" and keeps a pin. Still open: marking an arbitrary stretch or an area to avoid (only a whole existing segment can be marked), dragging a route, and a "where am I" control.
+A click on the bare map now offers "Start runs here" and keeps a pin. Still open: marking an arbitrary stretch or an area to avoid (only a whole existing segment can be marked), and dragging a route.
 
 ### U-10 Hover-only details — flaw [code]
 - Segment names still appear on hover only (POI dots can now be tapped, and have a legend).
@@ -39,7 +38,6 @@ A settings popover holds units, pace and home. Usual distance and a typed-in hom
 ### U-19 Smaller items — minor [code]
 - `defaultTheme="light"` (`layout.tsx:17`) means a dark OS preference is ignored on first visit.
 - The textarea is disabled while generating, so the next message cannot be typed ahead.
-- The mobile sheet cannot be dragged; tapping the handle cycles collapsed → half → full. It no longer animates when opening from collapsed.
 - After a reload on a phone the sheet starts collapsed even when a conversation exists.
 - Resizing across the 1024px breakpoint remounts the map and clears a half-typed prompt.
 - No recall of earlier prompts with the up arrow.

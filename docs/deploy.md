@@ -9,7 +9,7 @@ Two pieces go live separately:
 
 **Addresses:** the app at **`https://strideplot.com`** (Vercel; it forwards to `https://www.strideplot.com`), also at Vercel's own address **`https://stride-plot.vercel.app`** (project `stride-plot`); GraphHopper at **`https://gh.strideplot.com`** (your server). DNS for both is set in Namecheap. The code is on GitHub at `AkbarBakhshi/StridePlot`, and pushes to `main` deploy.
 
-**The server:** **`<server-ip>`**, a Hostinger KVM 2 in Boston running Ubuntu 26.04 with Docker, set up on 2026-11-22. The commands below use this address; if the server is ever replaced, change it here and in Namecheap's `gh` record.
+**The server:** a Hostinger KVM 2 in Boston running Ubuntu 26.04 with Docker, set up on 2026-11-22. The commands below write its IPv4 address as `<server-ip>`; if the server is ever replaced, update Namecheap's `gh` record.
 
 The app calls GraphHopper over HTTPS with a shared key. Valhalla isn't needed in production: the app uses GraphHopper unless `ROUTING_ENGINE=valhalla`, so don't deploy it.
 
@@ -56,7 +56,7 @@ Names in Hostinger's panel (hPanel) may differ slightly from these.
    - **Root password** (click Generate and save it in a password manager) and your **SSH key**.
    - **Additional features:** leave the **Monarx malware scanner** off. It looks for malicious PHP and website files, which this server doesn't have, and costs memory GraphHopper needs.
 4. **Firewall:** in hPanel → your VPS → **Security → Firewall**, create a rule set that allows incoming **TCP 22, 80 and 443** and drops the rest, and activate it. (Or use `ufw` in step 2.) GraphHopper itself is never exposed; Caddy is the only way in.
-5. Note the server's **IPv4 address** from the VPS overview (StridePlot's: **`<server-ip>`**).
+5. Note the server's **IPv4 address** from the VPS overview; the commands below call it `<server-ip>`.
 6. **Log in once** to check the key and firewall: `ssh root@<server-ip>`. If it asks for your key's passphrase, run `ssh-add --apple-use-keychain ~/.ssh/id_rsa` on your Mac once (and `UseKeychain yes` / `AddKeysToAgent yes` under `Host *` in `~/.ssh/config`), so `ssh` and `rsync` stop asking.
 
 ### Point gh.strideplot.com at the server (Namecheap)
