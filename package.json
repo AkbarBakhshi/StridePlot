@@ -2,6 +2,7 @@
   "name": "runner-route",
   "version": "0.1.0",
   "description": "Plan running routes from a plain-English request: Claude Haiku parses it into a typed schema, a self-hosted GraphHopper builds the routes.",
+  "license": "MIT",
   "private": true,
   "scripts": {
     "dev": "next dev",

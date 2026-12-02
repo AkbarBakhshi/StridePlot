@@ -61,3 +61,7 @@ All environment variables are listed in [.env.example](.env.example) and describ
 - Basemap styles and tiles from [OpenFreeMap](https://openfreemap.org) (Liberty and Dark), drawn with [MapLibre GL JS](https://maplibre.org).
 - Place search and reverse geocoding by [Mapbox](https://www.mapbox.com).
 - Weather from [Open-Meteo](https://open-meteo.com).
+
+## License
+
+The code is under the [MIT License](LICENSE). The OSM-derived files in `data/` are under the [ODbL](https://opendatacommons.org/licenses/odbl/).
